@@ -9,7 +9,7 @@ before(async () => { world = await startWorld(); });
 after(() => world.stop());
 
 /** Makes everything this repository has saved so far older. */
-const age = (repository, hours) => world.service.database.query("update runs set recorded_at = recorded_at - make_interval(hours => $2) where repository_id = $1", [repository.id, hours]);
+const age = (repository, hours) => world.service.database.query("update runs set recorded_at = recorded_at - make_interval(hours => $2) where repository_id = (select id from repositories where github_id = $1)", [repository.githubId, hours]);
 
 test("one_result: a suite that dejavu could split is recorded whole, and runs whole", async () => {
   const at = world.shop(`if _, err := os.Stat(os.Getenv("OUTSIDE")); err == nil { t.Fatal("wrong total") }`, { suites: { unit: { ...unit, one_result: true } } });
