@@ -1,0 +1,939 @@
+[
+  {
+    "name": "Code the service has not seen has no results",
+    "rules": ["same-code", "complete-suite"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      }
+    ]
+  },
+  {
+    "name": "A saved run can be looked up",
+    "rules": ["same-code", "recorded-at"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [
+            {"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12},
+            {"name": "example.com/shop/cart TestRemove", "outcome": "failed", "milliseconds": 12}
+          ]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "passed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              {
+                "name": "example.com/shop/cart TestRemove",
+                "outcome": "failed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "A run without a branch can be saved",
+    "rules": ["same-code"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "passed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "The latest pass and the latest failure are shown",
+    "rules": ["recorded-at"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [
+            {"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12},
+            {"name": "example.com/shop/cart TestRemove", "outcome": "failed", "milliseconds": 12}
+          ]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [
+            {"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12},
+            {"name": "example.com/shop/cart TestRemove", "outcome": "failed", "milliseconds": 12}
+          ]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000002", "recordedAt": "{{time2}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "passed",
+                "recordedAt": "{{time2}}",
+                "runId": "00000000-0000-4000-8000-000000000002",
+                "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              },
+              {
+                "name": "example.com/shop/cart TestRemove",
+                "outcome": "failed",
+                "recordedAt": "{{time2}}",
+                "runId": "00000000-0000-4000-8000-000000000002",
+                "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "Sending a run again changes nothing",
+    "rules": ["same-run-twice"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": true,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "failed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000002", "recordedAt": "{{time2}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": true,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "failed",
+                "recordedAt": "{{time2}}",
+                "runId": "00000000-0000-4000-8000-000000000002",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "An ID used for different content is refused",
+    "rules": ["same-run-twice"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "failed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 409, "body": {"code": "run_id_conflict", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": true,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "failed", "milliseconds": 12}]
+        },
+        "expect": {"status": 409, "body": {"code": "run_id_conflict", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "failed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "Two repositories can use the same ID",
+    "rules": ["same-run-twice"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-b",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestRemove", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{timeB}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "passed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "login": "token-b",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestRemove",
+                "outcome": "passed",
+                "recordedAt": "{{timeB}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "A pass and a failure saved at once leave the failure",
+    "rules": ["runs-at-once", "failure-stands"],
+    "steps": [
+      {
+        "atOnce": [
+          {
+            "login": "token-a",
+            "method": "POST",
+            "path": "/v1/runs",
+            "body": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "tree": "1111111111111111111111111111111111111111",
+              "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "branch": "agent/cart",
+              "suite": "unit",
+              "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+              "rerun": false,
+              "completion": "complete",
+              "results": [
+                {"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12},
+                {"name": "example.com/shop/cart TestRemove", "outcome": "failed", "milliseconds": 12}
+              ]
+            },
+            "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+          },
+          {
+            "login": "token-a",
+            "method": "POST",
+            "path": "/v1/runs",
+            "body": {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "tree": "1111111111111111111111111111111111111111",
+              "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "branch": "agent/cart",
+              "suite": "unit",
+              "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+              "rerun": false,
+              "completion": "complete",
+              "results": [
+                {"name": "example.com/shop/cart TestAdd", "outcome": "failed", "milliseconds": 12},
+                {"name": "example.com/shop/cart TestRemove", "outcome": "passed", "milliseconds": 12}
+              ]
+            },
+            "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000002", "recordedAt": "{{time2}}"}}
+          }
+        ]
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "failed",
+                "recordedAt": "{{time2}}",
+                "runId": "00000000-0000-4000-8000-000000000002",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              {
+                "name": "example.com/shop/cart TestRemove",
+                "outcome": "failed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "The same run sent twice at once is saved once",
+    "rules": ["runs-at-once", "same-run-twice"],
+    "steps": [
+      {
+        "atOnce": [
+          {
+            "login": "token-a",
+            "method": "POST",
+            "path": "/v1/runs",
+            "body": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "tree": "1111111111111111111111111111111111111111",
+              "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "branch": "agent/cart",
+              "suite": "unit",
+              "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+              "rerun": false,
+              "completion": "complete",
+              "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+            },
+            "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+          },
+          {
+            "login": "token-a",
+            "method": "POST",
+            "path": "/v1/runs",
+            "body": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "tree": "1111111111111111111111111111111111111111",
+              "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "branch": "agent/cart",
+              "suite": "unit",
+              "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+              "rerun": false,
+              "completion": "complete",
+              "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+            },
+            "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+          }
+        ]
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "passed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "A body of exactly 5 MiB is saved",
+    "rules": ["size-limit"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "padBodyTo": 5242880,
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "passed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "A body over 5 MiB is refused",
+    "rules": ["size-limit"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "padBodyTo": 5242881,
+        "expect": {"status": 413, "body": {"code": "too_large", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      }
+    ]
+  },
+  {
+    "name": "A field or parameter the service does not know is refused",
+    "rules": ["strict-requests"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}],
+          "shard": 2
+        },
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "attempts": 2, "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5",
+          "newerThan": "2026-01-01"
+        },
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      }
+    ]
+  },
+  {
+    "name": "A missing or malformed part is refused",
+    "rules": ["strict-requests"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "tree": "1234567",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": -1}]
+        },
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "rawBody": "{",
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {"tree": "HEAD", "suite": "unit", "os": "linux", "arch": "x64", "language": "go@1.27.5"},
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      }
+    ]
+  },
+  {
+    "name": "A deleted branch's results still count straight afterwards",
+    "rules": ["branch-deleted"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {"login": "token-a", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 204}},
+      {"login": "token-a", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 204}},
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 200,
+          "body": {
+            "complete": true,
+            "now": "{{*}}",
+            "results": [
+              {
+                "name": "example.com/shop/cart TestAdd",
+                "outcome": "passed",
+                "recordedAt": "{{time1}}",
+                "runId": "00000000-0000-4000-8000-000000000001",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "GitHub can mark an unknown branch as deleted",
+    "rules": ["branch-deleted"],
+    "steps": [{"login": "github-a", "method": "DELETE", "path": "/v1/branches/never%2Fseen", "expect": {"status": 204}}]
+  },
+  {
+    "name": "Health needs no login",
+    "rules": ["health"],
+    "steps": [{"method": "GET", "path": "/healthz", "expect": {"status": 200, "body": {"status": "ok"}}}]
+  }
+]

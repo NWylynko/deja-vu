@@ -36,6 +36,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 **Recommendation: the same Git tree, operating system, processor type and language version.**
 
+- "Operating system" means Linux, macOS or Windows, not the distribution or its version.
 - With uncommitted or untracked files, every test runs and nothing is recorded. Files Git ignores go unnoticed.
 - The image and other installed tools are not compared. A workspace never matches a GitHub runner exactly, so nothing would ever be skipped.
 

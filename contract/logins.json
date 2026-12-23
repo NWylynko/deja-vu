@@ -1,0 +1,17 @@
+{
+  "token-a": { "about": "A valid token for repository A.", "repositoryToken": "A" },
+  "token-b": { "about": "A valid token for repository B.", "repositoryToken": "B" },
+  "token-a-revoked": { "about": "A token for repository A that was revoked.", "repositoryToken": "A", "revoked": true },
+  "token-unknown": { "about": "A well-formed token the service never issued.", "repositoryToken": null },
+
+  "github-a": { "about": "A valid GitHub token for repository A.", "github": {} },
+  "github-expired": { "about": "It expired an hour ago.", "github": { "expiresIn": -3600 } },
+  "github-not-yet-valid": { "about": "It becomes valid in an hour.", "github": { "validIn": 3600, "expiresIn": 7200 } },
+  "github-wrong-audience": { "about": "Made for another service.", "github": { "claims": { "aud": "https://example.com" } } },
+  "github-wrong-issuer": { "about": "Another issuer, signed with the right key.", "github": { "claims": { "iss": "https://example.com" } } },
+  "github-wrong-key": { "about": "Signed with a key the issuer doesn't publish, under the ID of one it does.", "github": { "signature": "unpublished-key" } },
+  "github-unsigned": { "about": "The header says `alg: none`, and the signature is empty.", "github": { "signature": "none" } },
+  "github-not-listed": { "about": "A repository that isn't on the list.", "github": { "claims": { "repository_id": "999999999999", "repository": "example/not-listed" } } },
+  "github-same-name": { "about": "Repository A's name, but another ID.", "github": { "claims": { "repository_id": "999999999999" } } },
+  "github-pull-request-target": { "about": "Repository A, from a pull_request_target workflow.", "github": { "claims": { "event_name": "pull_request_target" } } }
+}

@@ -1,0 +1,72 @@
+[
+  {
+    "name": "After 100 failed logins, even a valid one is refused",
+    "rules": ["failed-login-limit"],
+    "steps": [
+      {
+        "login": "token-unknown",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": [401, 429]},
+        "repeat": 100
+      },
+      {
+        "login": "token-unknown",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 429, "body": {"code": "too_many_failed_logins", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 429, "body": {"code": "too_many_failed_logins", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 429, "body": {"code": "too_many_failed_logins", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "DELETE",
+        "path": "/v1/branches/agent%2Fcart",
+        "expect": {"status": 429, "body": {"code": "too_many_failed_logins", "message": "{{*}}"}}
+      },
+      {"method": "GET", "path": "/healthz", "expect": {"status": 200, "body": {"status": "ok"}}}
+    ]
+  }
+]
