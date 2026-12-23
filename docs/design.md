@@ -101,7 +101,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 - `dejavu run --no-skip` runs everything, for releases. Its results replace older ones, as with `--rerun`.
 - `dejavu status` lists what passed, failed or is missing.
 
-The service and CLI are one Go program. The "SDKs" are the small reporter files Node and Vitest need.
+The service and the command talk over the HTTP API. The "SDKs" are the small reporter files some frameworks need, each written in its framework's own language.
 
 ## 9. The first slice
 
