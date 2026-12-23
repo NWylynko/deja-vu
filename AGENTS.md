@@ -2,7 +2,7 @@
 
 Keep this file up to date.
 
-Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It will be a small HTTP service on Postgres and a command, `dejavu`. Neither exists yet. When in doubt, a test runs: never count a doubtful result as a pass.
+Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It is a small HTTP service on Postgres and a command, `dejavu`, both written in Blood, an early pre-alpha language. So far there is a trial of each: the service only looks results up, and the command only runs `go test`. When in doubt, a test runs: never count a doubtful result as a pass.
 
 **Everything here is public:** files, commits, branches, pull requests, comments and CI logs. Never include secrets, private keys, addresses inside a private network, or anything about private projects. Use made-up names such as `example.com/shop` in examples.
 
@@ -12,6 +12,13 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `contract/openapi.yaml`: the HTTP API and its rules. The service and the command must both follow it.
 - `contract/cases/`: test cases for any service that claims to follow it. `contract/README.md` explains the format.
 - `contract/check.js`: checks the contract and the cases. It is only a check, and says nothing about the language of the service or the command.
+
+- `service/`: the service. `schema.sql` holds its tables.
+- `command/`: the `dejavu` command.
+- `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
+- `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
+- `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
+- `e2e/`: tests of both programs from outside, in Node.
 
 Change the contract and its cases together, and before the code that relies on them.
 
@@ -23,11 +30,36 @@ With Node 24:
 cd contract && npm ci && npm run check
 ```
 
-Three checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
+The service and the command, on Linux x64:
+
+```sh
+scripts/blood check          # types and ownership, in seconds
+scripts/build                # both programs, about two minutes the first time
+cd e2e && npm ci && npm test # about a minute
+```
+
+- **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, and Postgres's own programs. The tests start their own Postgres and make their own keys.
+- **On Debian 12:** `apt install clang-16 libssl-dev postgresql`, then set `BLOOD_CC=clang-16`. Set `POSTGRES_BIN` if `pg_config --bindir` doesn't lead to `initdb`.
+- The tests play the contract's cases that only need lookups. They put saved runs straight into Postgres, and list the cases they skip with the reason.
+
+Four checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
 
 - **`contract`:** the command above.
+- **`service-and-command`:** builds both programs and runs their tests.
 - **`gitleaks`:** looks for secrets in the full history. If it finds a real one, tell the maintainer, who replaces it; deleting it in a later commit doesn't help. Never repeat the value anywhere.
 - **`workflows-reviewed`:** fails when a pull request changes `.github/workflows/` without the `workflows-reviewed` label. The maintainer reads the change and adds the label, which starts the check again. Agents never label their own pull request. The label stays after later pushes, so remove it if the workflows change again.
+
+## Writing Blood
+
+Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/` in the folder it is installed in (`~/.local/share/deja-vu/blood-0.0.20`).
+
+- **Never use Blood's own cryptography or TLS** to decide whether something is genuine. Signatures go to OpenSSL and HTTPS to curl. The one exception is Postgres's password login, in Blood's `pg` package, so keep that connection on a private network.
+- **Don't read a value in one argument and change it in another,** as in `f(p, g(mut p))`. Blood accepts it, and `f` can see the changed `p`. Use a `let` first.
+- **Don't name a file `*_test.blood`.** `check` accepts it, but the build leaves it out.
+- **"unsupported effects"** on an OpenSSL handle means its field isn't `priv`.
+- `std.url.push_query` doesn't write the `?` or `&`.
+- Never build from a `.blood/` folder that came from elsewhere. Git ignores ours.
+- To move to another Blood release, change its version and checksum in `scripts/blood`, run `scripts/blood pkg update`, and read its `UPGRADE.md`. Nothing upgrades by itself.
 
 ## CI rules
 

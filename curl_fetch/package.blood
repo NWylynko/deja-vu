@@ -1,0 +1,4 @@
+Package {
+    name: "curl_fetch"
+    caps: [.Process]
+}

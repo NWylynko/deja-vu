@@ -48,7 +48,7 @@ Sign with RS256 and the first key, and put its `kid` in the header. The claims a
 | `repository` | Repository A's name |
 | `event_name` | `pull_request` |
 
-`claims` replaces any of these. `signature: unpublished-key` signs with the second key under the first one's `kid`. `signature: none` sets `alg` to `none` and leaves the signature empty.
+`claims` replaces any of these. `signature: unpublished-key` signs with the second key under the first one's `kid`. `signature: none` sets `alg` to `none` and leaves the signature empty. `signature: public-key-as-secret` sets `alg` to `HS256` and keeps the first key's `kid`; the secret is the first public key as PEM text (SPKI), with its final newline.
 
 ### Requests
 

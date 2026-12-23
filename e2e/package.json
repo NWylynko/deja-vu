@@ -1,0 +1,12 @@
+{
+  "name": "dejavu-e2e",
+  "description": "Tests the service over HTTP and the command by running it.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-timeout=90000"
+  },
+  "devDependencies": {
+    "pg": "8.16.3"
+  }
+}

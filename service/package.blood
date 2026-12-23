@@ -1,0 +1,17 @@
+/// The Déjà vu service. The trial has one endpoint: `GET /v1/results`.
+Package {
+    name: "dejavu_service"
+    entry: "dejavu_service.main"
+    deps: [
+        Dep { name: "curl_fetch", source: .Path { path: "../curl_fetch" }, caps: [.Process] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "BIO_new_mem_buf", "BIO_free", "d2i_PUBKEY_bio", "EVP_PKEY_free", "EVP_PKEY_get_bits",
+            "EVP_MD_CTX_new", "EVP_MD_CTX_free", "EVP_sha256", "EVP_DigestVerifyInit", "EVP_DigestVerify",
+        ]
+        linux: Link { libs: ["crypto"] }
+    }
+}

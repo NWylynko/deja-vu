@@ -1,0 +1,49 @@
+/// Asks the service what is already known about this code.
+namespace dejavu
+
+/// Results count only for the same tree, suite and environment.
+pub struct SameCode { tree: str, suite: str, os: str, arch: str, language: str }
+
+@derive(Copy, Eq)
+pub enum Outcome { Passed, Failed }
+
+pub struct Known { name: str, outcome: Outcome, run_id: str, commit: str }
+
+pub struct NoAnswer { reason: str }
+
+/// One lookup, five seconds at most, no retry.
+pub fn look_up(service: str, token: str, code: SameCode) -> Vec<Known>
+    needs { std.sys.Process } fails { NoAnswer }
+{
+    let url = "$service/v1/results"
+    let separator = "?"
+    let names = ["tree", "suite", "os", "arch", "language"]
+    let values = [code.tree.clone(), code.suite.clone(), code.os.clone(), code.arch.clone(), code.language.clone()]
+    for i in 0..names.len() {
+        url.push(separator)
+        std.url.push_query(mut url, names[i], values[i])
+        separator = "&"
+    }
+    let body = curl_fetch.get(url, .Some(token.clone()), 5, 64_000_000) catch {
+        curl_fetch.Failed { reason } => fail NoAnswer { reason },
+    }
+    read_answer(body) catch { _ => fail NoAnswer { reason: "it isn't an answer from Déjà vu" } }
+}
+
+priv fn read_answer(body: str) -> Vec<Known> fails { std.json.Bad } {
+    let results = std.json.Cursor.new(body).field("results")?
+    let known: Vec<Known> = []
+    while results.next_elem()? is .Some(item) {
+        let outcome: Outcome = match item.field("outcome")?.as_str()? {
+            "passed" => .Passed,
+            "failed" => .Failed,
+            // An outcome this version doesn't know is no result, so the test runs.
+            _ => continue,
+        }
+        known.push(Known {
+            name: item.field("name")?.as_str()?, outcome,
+            run_id: item.field("runId")?.as_str()?, commit: item.field("commit")?.as_str()?,
+        })
+    }
+    known
+}

@@ -1,0 +1,65 @@
+/// The public keys GitHub signs its tokens with, read from the issuer over HTTPS.
+namespace dejavu_service
+
+@derive(std.Json)
+priv struct Discovery { jwks_uri: str }
+@derive(std.Json)
+priv struct Jwks { keys: Vec<Jwk> }
+@derive(std.Json)
+priv struct Jwk { kid: str, kty: str, n: str, e: str }
+
+/// One public key in the DER form OpenSSL reads.
+pub struct GithubKey { kid: str, der: Vec<u8> }
+
+pub fn fetch_github_keys(issuer: str) -> Vec<GithubKey>
+    needs { std.sys.Process } fails { curl_fetch.Failed, std.json.Bad, std.Malformed }
+{
+    let discovery = std.json.decode<Discovery>(curl_fetch.get("$issuer/.well-known/openid-configuration", .None, 5, 100_000)?)?
+    let jwks = std.json.decode<Jwks>(curl_fetch.get(discovery.jwks_uri, .None, 5, 1_000_000)?)?
+    let keys: Vec<GithubKey> = []
+    for jwk in jwks.keys {
+        if jwk.kty != "RSA" { continue }
+        let n = std.enc.base64_decode_vec(jwk.n, .UrlNoPad)?
+        let e = std.enc.base64_decode_vec(jwk.e, .UrlNoPad)?
+        keys.push(GithubKey { kid: jwk.kid.clone(), der: rsa_public_key_der(n, e) })
+    }
+    keys
+}
+
+/// The X.509 SubjectPublicKeyInfo of an RSA key: the algorithm's ID, then the modulus and exponent.
+priv fn rsa_public_key_der(n: Vec<u8>, e: Vec<u8>) -> Vec<u8> {
+    let numbers = der_integer(n)
+    numbers.append_copy(der_integer(e))
+    let bits: Vec<u8> = [0]
+    bits.append_copy(der(0x30, numbers))
+    // OID 1.2.840.113549.1.1.1 (rsaEncryption), then NULL.
+    let body: Vec<u8> = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00]
+    body.append_copy(der(0x03, bits))
+    der(0x30, body)
+}
+
+priv fn der_integer(big_endian: Vec<u8>) -> Vec<u8> {
+    // A leading zero keeps the number positive.
+    let digits: Vec<u8> = [0]
+    digits.append_copy(big_endian)
+    let skip: u64 = 0
+    while skip + 1 < digits.len() && digits[skip] == 0 && digits[skip + 1] < 0x80 { skip += 1 }
+    der(0x02, digits.slice(skip, digits.len()))
+}
+
+priv fn der(tag: u8, content: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [tag]
+    let len = content.len()
+    if len < 0x80 {
+        out.push(len.to_u8())
+    } else if len < 0x100 {
+        out.push(0x81)
+        out.push(len.to_u8())
+    } else {
+        out.push(0x82)
+        out.push((len / 0x100).to_u8())
+        out.push((len % 0x100).to_u8())
+    }
+    out.append_copy(content)
+    out
+}

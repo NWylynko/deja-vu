@@ -1,0 +1,119 @@
+/// The service: plain HTTP on this machine. TLS ends in front of it.
+namespace dejavu_service
+
+priv const GITHUB_ISSUER: str = "https://token.actions.githubusercontent.com"
+/// An unknown key ID makes the service ask GitHub again, but at most this often.
+priv const KEY_REFRESH_NS: u64 = 60_000_000_000
+
+/// What requests share. One request is answered at a time, so one connection is enough.
+priv struct ServiceState {
+    database: pg.Config,
+    issuer: str,
+    db: pg.Conn,
+    keys: Vec<GithubKey>,
+    keys_fetched_at: Option<u64>,
+}
+
+priv struct Unavailable { reason: str }
+
+layer ServiceApp(state: std.sync.Shared<std.sync.Mutex<ServiceState>>): http.App
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto }
+{
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/v1/results", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() != 1 { return http.Response.error_json(404, "not_found", "There is nothing here.") }
+        try {
+            std.sync.Shared.with_mutex(state, |mut s: ServiceState| answer(mut s, req)?)
+        } catch {
+            Refused { reason } => {
+                std.sys.Stdio.eprintln("login refused: $reason")
+                http.Response.error_json(401, "unauthorized", "A valid login is needed.").with_header("WWW-Authenticate", "Bearer")
+            },
+            InvalidRequest { message } => http.Response.error_json(400, "invalid_request", message),
+            Unavailable { reason } => unavailable(reason),
+            database_error => unavailable("Postgres: $database_error"),
+        }
+    }
+}
+
+priv fn unavailable(reason: str) -> http.Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("unavailable: $reason")
+    http.Response.error_json(503, "unavailable", "The service can't answer now.")
+}
+
+priv fn answer(mut s: ServiceState, req: http.Request) -> http.Response
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto }
+    fails { Refused, InvalidRequest, Unavailable, pg.Error }
+{
+    let .Some(token) = req.bearer() else { fail Refused { reason: "no bearer token" } }
+    let github_id = check_github_token(mut s, token)?
+    let query = std.bytes.to_str(req.query()) ?? "%"
+    reconnect_if_closed(mut s)?
+    let found = s.db.query("select id from repositories where github_id = $1::bigint", [pg.Param.text("$github_id")], 1, .Auto)?.rows
+    if found.len() == 0 { fail Refused { reason: "repository $github_id is not on the list" } }
+    let results = look_up_results(mut s.db, cell(found[0][0]), parse_results_query(query)?)?
+    http.Response.json(200, results)
+}
+
+/// Postgres may have restarted since the last request.
+priv fn reconnect_if_closed(mut s: ServiceState)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error }
+{
+    if !s.db.is_closed() { return }
+    let fresh = pg.connect(s.database)?
+    pg.Conn.close(move std.mem.replace(mut s.db, move fresh))
+}
+
+/// The GitHub ID of the repository whose workflow this token was made for.
+priv fn check_github_token(mut s: ServiceState, token: str) -> i64
+    needs { std.sys.Clock, std.sys.Process, LibCrypto } fails { Refused, Unavailable }
+{
+    let parts = split_token(token)?
+    let kid = signing_key_id(parts.header)?
+    if key_index(s.keys, kid).is_none() { refresh_keys(mut s)? }
+    let .Some(i) = key_index(s.keys, kid) else { fail Refused { reason: "GitHub publishes no key with this ID" } }
+    verify_rs256(s.keys[i].der, parts.signed, parts.signature) catch { _ => fail Refused { reason: "wrong signature" } }
+    check_claims(parts.payload, s.issuer, std.sys.Clock.wall().ns / 1_000_000_000)?
+}
+
+priv fn key_index(keys: Vec<GithubKey>, kid: str) -> Option<u64> {
+    for i in 0..keys.len() { if keys[i].kid == kid { return .Some(i) } }
+    .None
+}
+
+priv fn refresh_keys(mut s: ServiceState) needs { std.sys.Clock, std.sys.Process } fails { Unavailable } {
+    if s.keys_fetched_at is .Some(at) {
+        if std.sys.Clock.now() - at < KEY_REFRESH_NS { return }
+    }
+    s.keys = fetch_github_keys(s.issuer) catch {
+        curl_fetch.Failed { reason } => fail Unavailable { reason: "GitHub's keys: $reason" },
+        _ => fail Unavailable { reason: "GitHub's keys can't be read" },
+    }
+    s.keys_fetched_at = .Some(std.sys.Clock.now())
+}
+
+priv fn close_state(move s: ServiceState) needs { std.sys.Net, std.sys.Poll } {
+    let ServiceState { db, .. } = move s
+    pg.Conn.close(move db)
+}
+
+/// Reads `DEJAVU_DATABASE_URL`, `DEJAVU_PORT` and, for tests, `DEJAVU_GITHUB_ISSUER`.
+pub fn main() -> u8
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, pg.Error, http.RouteConflict, std.Malformed, std.Overflow, NotFound }
+{
+    let database = pg.Config.from_url(std.os.env("DEJAVU_DATABASE_URL")?)?
+    let port = std.num.parse_u64(std.os.env("DEJAVU_PORT")?)?.to_u16()
+    let issuer = std.sys.Env.var("DEJAVU_GITHUB_ISSUER") ?? GITHUB_ISSUER
+    let db = pg.connect(database)?
+    let state = std.sync.Shared.new_mutex(ServiceState { database, issuer, db: move db, keys: [], keys_fetched_at: .None })
+    defer std.sync.Shared.release_mutex_with(move state, { move s => close_state(move s) })
+    provide { LibCrypto, ServiceApp(state) } {
+        std.sys.Stdio.eprintln("dejavu service on 127.0.0.1:$port")
+        http.serve(port)?
+    }
+    0
+}

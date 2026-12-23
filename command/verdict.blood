@@ -1,0 +1,20 @@
+/// What `scripts/dejavu` needs to trust this command. See "The safety net" in docs/design.md.
+///
+/// `DEJAVU_REPORT_DIR` is a new, empty folder. While tests run, its file `child` holds the process
+/// ID of the test command. The last thing this command does is to write `verdict`, one line:
+///
+///     dejavu-verdict-1 passed exit=0 ran=3 skipped=2
+namespace dejavu
+
+@derive(Copy)
+pub struct Verdict { exit: u8, ran: u64, skipped: u64 }
+
+pub fn Verdict.line(v: Verdict) -> str {
+    let word = if v.exit == 0 { "passed" } else { "failed" }
+    "dejavu-verdict-1 $word exit=${v.exit} ran=${v.ran} skipped=${v.skipped}\n"
+}
+
+pub fn write_report(file: str, text: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    // Without the script around it, nobody reads the report.
+    if std.sys.Env.var("DEJAVU_REPORT_DIR") is .Some(dir) { std.sys.write_text("$dir/$file", text)? }
+}
