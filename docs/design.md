@@ -58,7 +58,7 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **Settings from outside,** such as `NODE_OPTIONS`, `RUSTFLAGS` or `NEXTEST_*`, are treated like `GOFLAGS`.
   - **The version of cargo-nextest** isn't compared. It only starts the tests; the code and Rust's version decide what they are.
   - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
-- The image and other installed tools are not compared. A workspace never matches a GitHub runner exactly, so nothing would ever be skipped.
+- **The image and other installed tools are not compared,** so each project has to keep development and CI the same. The best way is one image, pinned by digest, for both. If they differ, a test that passed in one place is skipped in the other, although it might have failed there. And a test that fails in only one place stops the other too.
 
 **When main has moved, recommendation: pull request CI tests the branch's own commit, and main is tested after each merge.**
 
@@ -202,12 +202,13 @@ Otherwise, the script stops whatever is left and runs the plain test command, wh
 
 This is how we adopt Déjà vu in our own projects. The product doesn't enforce it.
 
-1. Get the full suite passing in an agent's workspace. A test that fails only there would now block good pull requests.
-2. Add the repository and a token for its agents, commit `scripts/dejavu` and a `dejavu.json` with its suites, and call the script inside the project's own test command. Change the language version in `dejavu.json` together with the one CI installs.
-3. Make pull request CI check out the branch's own commit, and run the same tests on main after each merge. clubhouse-cli runs no Go tests on main today.
-4. Stop requiring pull requests to be up to date with main.
-5. Release in batches, at most every 6 hours, unless production is broken for users.
-6. Turn on automatic branch deletion, and add the workflow that reports deleted branches.
+1. Run development and CI in the same image, pinned by digest (point 3).
+2. Get the full suite passing in an agent's workspace. A test that fails only there would now block good pull requests.
+3. Add the repository and a token for its agents, commit `scripts/dejavu` and a `dejavu.json` with its suites, and call the script inside the project's own test command. Change the language version in `dejavu.json` together with the one CI installs.
+4. Make pull request CI check out the branch's own commit, and run the same tests on main after each merge. clubhouse-cli runs no Go tests on main today.
+5. Stop requiring pull requests to be up to date with main.
+6. Release in batches, at most every 6 hours, unless production is broken for users.
+7. Turn on automatic branch deletion, and add the workflow that reports deleted branches.
 
 ## Releases
 
