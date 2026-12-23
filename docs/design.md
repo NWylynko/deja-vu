@@ -131,7 +131,7 @@ The first slice is saving and looking up results, both logins, `dejavu run` for 
 - **Incoming HTTPS** ends in front of the service, which listens on `127.0.0.1` only.
 - **Postgres's password login** is the exception: Blood's `pg` package does it with Blood's own SHA-256. The connection must stay on a private network.
 - **The release is pinned** by version and checksum in `scripts/blood`, and Blood's packages by commit and hash in `package.lock`. Nothing upgrades by itself.
-- **Programs are prebuilt** for any x64 processor (`BLOOD_CPU=generic`), so other projects never compile Blood. A binary needs a glibc about as new as the machine that built it: built on Debian 12, it needs 2.36. The service also needs OpenSSL 3.
+- **Programs are prebuilt** for any x64 processor (`BLOOD_CPU=generic`), so other projects never compile Blood. They need glibc 2.36 or newer, whether built on Debian 12 or Ubuntu 24.04, so they don't run on Ubuntu 22.04. The service also needs OpenSSL 3.
 
 ## 12. The safety net
 
