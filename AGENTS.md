@@ -58,6 +58,8 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 
 `dev-image.yml` does the same on a pull request that changes what goes into the image, and publishes nothing. After the merge it publishes the image that passed as `ghcr.io/nwylynko/deja-vu-dev-image`, tagged `latest` and `sha-<commit>`. The image is public: never build it with a secret. Some of its tools are also named in the workflows, and a test in `e2e/` fails if the versions differ.
 
+Rebuild the image on every `adm update`, because workspaces on it otherwise get the old agent runtime and Claude Code. That is one line in `dev-image/Dockerfile`: the tag and digest of `adm-code` for the release the cluster now runs. The maintainer starts it when the cluster moves.
+
 To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own.
 
 Six checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
