@@ -37,7 +37,23 @@ Passes never carry over to different code, so a line number is safe. A test with
 **Recommendation: the same Git tree, operating system, processor type and language version.**
 
 - "Operating system" means Linux, macOS or Windows, not the distribution or its version.
-- With uncommitted or untracked files, every test runs and nothing is recorded. Files Git ignores go unnoticed.
+- With uncommitted or untracked files, every test runs and nothing is recorded. The same goes for files that change while the tests run. Files Git ignores go unnoticed.
+- **A suite is what `dejavu.json` says.** Each project commits this file at the top of its repository. It is part of the Git tree, so for the same code a suite is always the same command:
+
+  ```json
+  {
+    "suites": {
+      "unit": { "command": ["go", "test", "./..."], "language": "go@1.27.5" },
+      "lint": { "command": ["npm", "run", "lint"], "language": "node@24.18.0" }
+    }
+  }
+  ```
+
+  - **Only that exact command can make a suite complete.** The same flags on fewer packages share its results, but the suite stays incomplete.
+  - **With other flags,** such as `-short` or `-race`, the tests run plainly and nothing is looked up or recorded. The same goes for flags in `GOFLAGS` that could change a test. Give such a command a suite of its own.
+  - **The language version is a claim.** `dejavu run` compares it with what the installed tool reports. If they differ, the tests run plainly and nothing is recorded.
+  - **`folder`** is optional, for a suite that doesn't run at the top of the repository.
+  - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
 - The image and other installed tools are not compared. A workspace never matches a GitHub runner exactly, so nothing would ever be skipped.
 
 **When main has moved, recommendation: pull request CI tests the branch's own commit, and main is tested after each merge.**
@@ -54,6 +70,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **Both a pass and a failure:** the failure stands, whichever came first, until someone runs the commit again on purpose.
 - **Running a commit again** is for failures that weren't the code's fault. In CI, use GitHub's "Re-run jobs" button: `dejavu` sees a run attempt above 1. In a workspace, use `dejavu run --rerun`. Both run the failed tests again and still skip the passes, and the new result replaces the old ones. An empty commit doesn't help: the code is the same.
 - **Interrupted:** only passes are saved, since stopping a run can cause failures. The rest run next time. A run that breaks without naming a test, such as a compile error, records no failure.
+- **A package that breaks without naming a test** records none of its tests, not even the passes. Any of them could be the cause, and leaving it out next time would hide the problem.
 - **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both.
 
 ## 5. HTTP API and tables
@@ -97,10 +114,12 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 - `dejavu run --suite unit -- go test ./...` goes where the project calls the framework itself, so it can add the framework's flags. With a stand-in for `dejavu`, this worked inside `make` or `npm run` for every row in point 1's table.
 - **Without `dejavu` installed,** as for an outside contributor, the tests simply run. Each project commits `scripts/dejavu`, which calls the real tool if it exists, and otherwise runs the plain command. It also catches a broken tool (point 12). I tried that for each row too. **Without a token,** `dejavu` also just runs the tests. It never passes its token on to them.
-- A command it doesn't know, such as a linter, is recorded as one result. Vulnerability audits stay outside it, because their answer changes without the code changing.
-- `dejavu check --suites unit,lint` lets a job stop before installing anything: it says whether everything passed, and fails if a test failed.
+- **What a suite runs** is in `dejavu.json` (point 3). The command after `--` is compared with it.
+- A command it doesn't know, such as a linter, is recorded as one result, unless it couldn't start or was stopped (exit status 126 and up). Vulnerability audits stay outside it, because their answer changes without the code changing.
+- `dejavu check --suites unit,lint` lets a job stop before installing anything. It takes the language version from `dejavu.json` and prints one word: `passed`, `run` or `failed`. Only `failed` has an exit status other than 0. When in doubt it says `run`.
 - `dejavu run --no-skip` runs everything, for releases. Its results replace older ones, as with `--rerun`.
-- `dejavu status` lists what passed, failed or is missing.
+- `dejavu status` lists what passed, failed or is missing. To name missing Go tests it has to compile them.
+- **When the whole suite has passed,** `dejavu run` ends at once, without compiling.
 
 The service and the command talk over the HTTP API. The "SDKs" are the small reporter files some frameworks need, each written in its framework's own language.
 
@@ -131,6 +150,7 @@ The first slice is saving and looking up results, both logins, `dejavu run` for 
 - **Incoming HTTPS** ends in front of the service, which listens on `127.0.0.1` only.
 - **Postgres's password login** is the exception: Blood's `pg` package does it with Blood's own SHA-256. The connection must stay on a private network.
 - **The release is pinned** by version and checksum in `scripts/blood`, and Blood's packages by commit and hash in `package.lock`. Nothing upgrades by itself.
+- **GitHub's logins last a few minutes** and tests can take longer, so the command asks GitHub for a new one before the lookup and again before saving.
 - **Programs are prebuilt** for any x64 processor (`BLOOD_CPU=generic`), so other projects never compile Blood. They need glibc 2.36 or newer, whether built on Debian 12 or Ubuntu 24.04, so they don't run on Ubuntu 22.04. The service also needs OpenSSL 3.
 
 ## 12. The safety net
@@ -153,7 +173,11 @@ Otherwise, the script stops whatever is left and runs the plain test command, wh
 
 **Hanging:** tests can take an hour, so there is no limit on the whole run. The command writes the process ID of each program it starts to the file `child`. If it runs for 30 seconds while no such program is running, the script stops it and runs the plain command.
 
-**What the tests see:** the command and the script remove `DEJAVU_*` from the tests' environment, so a test can't read the token or write the verdict.
+**Stopping a run:** the script first stops the tests and leaves the file `interrupted`. The command then has 15 seconds to save what passed. The script exits with 130, whatever the command says.
+
+**`dejavu check`** goes through the script too. Its answer counts only if it is exactly one of the three words, with the exit status that belongs to it. Otherwise the script answers `run`.
+
+**What the tests see:** the command and the script remove `DEJAVU_*` and GitHub's `ACTIONS_ID_TOKEN_*` from the tests' environment, so a test can't log in or write the verdict.
 
 **What it can't catch:** a command that writes a believable but false verdict. The full run before each release is there for that.
 
@@ -162,7 +186,7 @@ Otherwise, the script stops whatever is left and runs the plain test command, wh
 This is how we adopt Déjà vu in our own projects. The product doesn't enforce it.
 
 1. Get the full suite passing in an agent's workspace. A test that fails only there would now block good pull requests.
-2. Add the repository and a token for its agents, commit `scripts/dejavu`, and call it inside the project's own test command.
+2. Add the repository and a token for its agents, commit `scripts/dejavu` and a `dejavu.json` with its suites, and call the script inside the project's own test command. Change the language version in `dejavu.json` together with the one CI installs.
 3. Make pull request CI check out the branch's own commit, and run the same tests on main after each merge. clubhouse-cli runs no Go tests on main today.
 4. Stop requiring pull requests to be up to date with main.
 5. Release in batches, at most every 6 hours, unless production is broken for users.
