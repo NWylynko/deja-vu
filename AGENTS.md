@@ -45,11 +45,13 @@ cd e2e && npm ci && npm test # about five minutes
 
 - **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, Rust with cargo-nextest (CI pins both), and Postgres's own programs. The tests start their own Postgres and make their own keys.
 - **On Debian 12:** `apt install clang-16 libssl-dev postgresql`, then set `BLOOD_CC=clang-16`. Set `POSTGRES_BIN` if `pg_config --bindir` doesn't lead to `initdb`.
-- **CI uses Postgres 18,** as production does. To install it, run `/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh`, install `postgresql-18`, and set `POSTGRES_BIN=/usr/lib/postgresql/18/bin`.
+- **CI uses Postgres 18,** as production does. Outside the dev image, run `/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh`, install `postgresql-18`, and set `POSTGRES_BIN=/usr/lib/postgresql/18/bin`.
 - The tests play all of the contract's cases. For quick tries, `scripts/blood build dejavu_service.main --dev -o build/dejavu-service` takes seconds. Test the normal build before you push.
-- With `DEJAVU_SERVICE_IMAGE` set to an image, `node --test contract.test.js` plays them against that image. Docker has to run on the same machine.
+- With `DEJAVU_SERVICE_IMAGE` set to an image, `node --test contract.test.js` plays them against that image. Docker has to run on the same machine. If the tests are in a container themselves, set `DEJAVU_SERVICE_NETWORK=container:ID` to theirs.
 
-To try a change to the dev image, commit it, then:
+### The dev image
+
+Agents and `service-and-command` use the same image, so a commit passes or fails the same way for both. To try a change to it, commit it, then:
 
 ```sh
 docker build -f dev-image/Dockerfile -t dejavu-dev-image .
@@ -58,14 +60,19 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 
 `dev-image.yml` does the same on a pull request that changes what goes into the image, and publishes nothing. After the merge it publishes the image that passed as `ghcr.io/nwylynko/deja-vu-dev-image`, tagged `latest` and `sha-<commit>`. The image is public: never build it with a secret. Some of its tools are also named in the workflows, and a test in `e2e/` fails if the versions differ.
 
-Rebuild the image on every `adm update`, because workspaces on it otherwise get the old agent runtime and Claude Code. That is one line in `dev-image/Dockerfile`: the tag and digest of `adm-code` for the release the cluster now runs. The maintainer starts it when the cluster moves.
+- **Rebuild the image on every `adm update`,** because workspaces on it otherwise get the old agent runtime and Claude Code. That is one line in `dev-image/Dockerfile`: the tag and digest of `adm-code` for the release the cluster now runs. The maintainer starts it when the cluster moves.
+- **CI uses the published image, by digest,** also on a pull request that changes the image. So a check that needs a new tool takes two pull requests: first the image, then, once `main` has published it, the new digest together with the check. Don't install the tool in `service-and-command` instead.
+- **Whoever changes the image updates the digest,** in a small pull request after `main` has published it. The `publish-dev-image` job prints the tag and digest for `contract.yml`.
+- **Nothing rebuilds the image for security updates by itself.** They come in only when it is rebuilt for another reason, usually the next ADM release.
+
+### Releases and pull requests
 
 To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own.
 
 Six checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
 
 - **`contract`:** the command above.
-- **`service-and-command`:** builds both programs, runs their tests, and tries the service's image.
+- **`service-and-command`:** in the dev image, builds both programs, runs their tests, and tries the service's image.
 - **`action`:** runs the action and the released command on GitHub, with its real login, against the published service image. Skipped for forks, which get no login.
 - **`action-without-login`:** what a fork gets.
 - **`gitleaks`:** looks for secrets in the full history. If it finds a real one, tell the maintainer, who replaces it; deleting it in a later commit doesn't help. Never repeat the value anywhere.

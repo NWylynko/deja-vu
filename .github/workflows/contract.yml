@@ -28,47 +28,42 @@ jobs:
       - run: npm run check
 
   # Builds the service and the command with the pinned Blood release, then tests both from outside.
+  # In the image that agents work in, so it installs no tools. By digest, so that nothing published
+  # later changes what runs here. "The dev image" in AGENTS.md says who updates it.
   service-and-command:
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4158f006a953@sha256:9ebf90f7e48a8c3b4857a45fbbcf759620779693a6827b6e1233d4b21c47efe5
+      options: --init # stops what a test leaves behind, as in a workspace
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: setpriv --reuid=node --regid=node --init-groups env HOME=/home/node bash -e {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 1.27.5
-          cache: false
-      - name: Rust and cargo-nextest, pinned
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-          curl --fail --silent --show-error --location --proto '=https' --output "$RUNNER_TEMP/nextest.tar.gz" \
-            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz
-          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --quiet
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
-      - run: scripts/blood pkg fetch
+      # GitHub runs a container's actions as root. A workspace's user is node, who owns these folders.
+      - run: install -d /workspace && chown -R node:node . /workspace /var/lib/adm-node-cache /var/lib/adm-scratch
+        shell: bash -e {0}
       - run: scripts/blood check
       - run: scripts/build
-      # Production runs Postgres 18. The runner comes with an older one.
-      - run: |
-          pg_config --version
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-          /usr/lib/postgresql/18/bin/postgres --version
-          echo "POSTGRES_BIN=/usr/lib/postgresql/18/bin" >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts
         working-directory: e2e
       - run: npm test
         working-directory: e2e
       # The image holds the program tested above, so this only shows that it also works in there.
-      - run: docker build -f service/Dockerfile -t deja-vu-service build
-      - run: node --test --test-timeout=90000 contract.test.js
+      # The runner's Docker starts it, in this container's network, where the tests' Postgres is.
+      - name: Test the service's image
+        shell: bash -e {0}
         working-directory: e2e
         env:
           DEJAVU_SERVICE_IMAGE: deja-vu-service
+          DEJAVU_SERVICE_NETWORK: container:${{ job.container.id }}
+        run: |
+          docker build -f ../service/Dockerfile -t "$DEJAVU_SERVICE_IMAGE" ../build
+          setpriv --reuid=node --regid=node --groups="$(stat -c %g /var/run/docker.sock)" \
+            env HOME=/home/node node --test --test-timeout=90000 contract.test.js
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x64
