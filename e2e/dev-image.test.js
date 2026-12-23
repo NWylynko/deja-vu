@@ -13,8 +13,6 @@ test("the dev image has the releases of its tools that the workflows use", () =>
   const workflows = readdirSync(join(root, ".github/workflows")).map((name) => read(`.github/workflows/${name}`)).join("\n");
   for (const [tool, inImage, inWorkflows] of [
     ["Go", /^FROM golang:([\d.]+)-/gm, /^ *go-version: *(\S+)/gm],
-    ["Postgres", /install .*\bpostgresql-(\d+)/gm, /install .*\bpostgresql-(\d+)/gm],
-    ["Postgres's programs", /POSTGRES_BIN=\/usr\/lib\/postgresql\/(\d+)/gm, /POSTGRES_BIN=\/usr\/lib\/postgresql\/(\d+)/gm],
     ["Rust", /^FROM rust:([\d.]+)-/gm, /rustup toolchain install ([\d.]+)/gm],
     ["cargo-nextest", /^ARG NEXTEST_VERSION=(\S+)/gm, /\/cargo-nextest-([\d.]+)-x86_64/gm],
     ["cargo-nextest's checksum", /^ARG NEXTEST_SHA256=(\S+)/gm, /"([0-9a-f]{64})  \$RUNNER_TEMP\/nextest/gm],

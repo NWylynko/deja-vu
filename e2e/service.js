@@ -48,10 +48,11 @@ export async function startService({ issuer: issuerOptions, settings: moreSettin
   };
 
   // With DEJAVU_SERVICE_IMAGE, that image runs the service instead. Everything else stays the same.
+  // It has to share the tests' network: the machine's, unless the tests run in a container themselves.
   const image = process.env.DEJAVU_SERVICE_IMAGE;
   const settings = Object.keys(env).filter((name) => name.startsWith("DEJAVU_"));
   const [command, commandArguments] = image
-    ? ["docker", ["run", "--rm", "--network", "host", ...settings.flatMap((name) => ["--env", name]), image]]
+    ? ["docker", ["run", "--rm", "--network", process.env.DEJAVU_SERVICE_NETWORK ?? "host", ...settings.flatMap((name) => ["--env", name]), image]]
     : [program, []];
 
   /** Starts the program, and waits until its log has every text in `until`. */
