@@ -6,7 +6,8 @@ set -eu
 version=0.0.20
 sha256=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 # Linux x64
 
-home="${XDG_DATA_HOME:-$HOME/.local/share}/deja-vu/blood-$version"
+home="/opt/deja-vu/blood-$version" # where dev-image/Dockerfile installs it
+[ -x "$home/blood" ] || home="${XDG_DATA_HOME:-$HOME/.local/share}/deja-vu/blood-$version"
 if [ ! -x "$home/blood" ]; then
   [ "$(uname -sm)" = "Linux x86_64" ] || { echo "scripts/blood: only Linux x64 is pinned" >&2; exit 1; }
   mkdir -p "$(dirname "$home")"

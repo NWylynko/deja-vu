@@ -1,0 +1,74 @@
+#!/bin/sh
+# Runs this repository's checks in the dev image the way a new workspace would: as user 1000, with
+# empty volumes where a workspace has its own. Only `npm ci` has a network, so nothing else can be
+# missing from the image. It tests the commit that is checked out.
+#
+#   dev-image/smoke-test IMAGE
+set -eu
+image=$1
+cd "$(dirname "$0")/.."
+
+step() { echo "== $(date -u +%T) $*"; }
+
+step "a new workspace"
+workspace=$(docker run --detach --rm --init --user 1000:1000 \
+  --mount type=volume,dst=/home/node,volume-nocopy \
+  --mount type=volume,dst=/workspace,volume-nocopy \
+  --mount type=volume,dst=/var/lib/adm-scratch,volume-nocopy \
+  --mount type=volume,dst=/var/lib/adm-node-cache,volume-nocopy \
+  --entrypoint sleep "$image" infinity)
+trap 'docker rm --force --volumes "$workspace" >/dev/null' EXIT
+in_workspace() { docker exec --interactive "$workspace" sh -ec "$1"; }
+docker exec --user 0 "$workspace" sh -ec 'adm-init-workspace plain; chown 1000:1000 /home/node'
+git bundle create --quiet - HEAD | in_workspace '
+  cat > /tmp/repository.bundle
+  git -c advice.detachedHead=false clone --quiet /tmp/repository.bundle /workspace/deja-vu'
+
+step "npm ci, then no more network"
+in_workspace '
+  for folder in contract e2e; do (cd "/workspace/deja-vu/$folder" && npm ci --ignore-scripts); done'
+docker network disconnect bridge "$workspace"
+
+# The image is public. Building it uses no secret, but packages bring or make private keys.
+no_private_keys() {
+  docker run --rm --interactive --user 0 --network none --entrypoint node "$image" - <<'JS'
+const { readdirSync, readFileSync } = require("node:fs");
+const key = /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\s*(?:[A-Za-z0-9+/=]{20,}\s*)+-----END/;
+// Blood's TLS package tests itself with sample keys. They are public, in Blood's repository, and
+// package.lock's checksums cover those files, so they can't be left out. Compiled files are skipped:
+// GnuTLS, from Debian, has sample keys for its own self-test.
+const sample = /^\/opt\/deja-vu\/blood-packages\/[0-9a-f]{64}\/[\w/]+_tests\.blood$/;
+const found = [];
+const visit = (folder) => {
+  for (const entry of readdirSync(`${folder}/`, { withFileTypes: true })) {
+    const path = `${folder}/${entry.name}`;
+    if (entry.isDirectory()) { if (!["/proc", "/sys", "/dev"].includes(path)) visit(path); }
+    else if (entry.isFile()) {
+      const content = readFileSync(path);
+      if (!sample.test(path) && !content.includes(0) && content.includes("PRIVATE KEY-----") && key.test(content.toString("latin1"))) found.push(path);
+    }
+  }
+};
+visit("");
+if (found.length) throw new Error(`private keys in the image: ${found.join(", ")}`);
+const blood = readdirSync("/opt/deja-vu").find((name) => /^blood-\d/.test(name));
+for (const path of ["/usr/local/go/LICENSE", "/usr/share/doc/gitleaks/LICENSE", `/opt/deja-vu/${blood}/LICENSE`, `/opt/deja-vu/${blood}/THIRD-PARTY-NOTICES.md`,
+  "/usr/share/doc/clang-16/copyright", "/usr/share/doc/libssl-dev/copyright", "/usr/share/doc/postgresql-18/copyright"]) readFileSync(path);
+JS
+}
+
+step "side by side: the image's files, gitleaks and the contract, and building with Blood"
+no_private_keys & files=$!
+in_workspace '
+  cd /workspace/deja-vu
+  gitleaks git --no-banner --redact --exit-code 1 .
+  cd contract && npm run check' & quick=$!
+in_workspace '
+  cd /workspace/deja-vu
+  scripts/blood check
+  scripts/build' & build=$!
+wait "$files"; wait "$quick"; wait "$build"
+
+step "the tests of both programs"
+in_workspace 'cd /workspace/deja-vu/e2e && npm test'
+step "passed"
