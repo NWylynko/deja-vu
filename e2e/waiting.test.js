@@ -49,4 +49,36 @@ suite("waiting", { concurrency: true }, () => {
       await running.stop();
     }
   });
+
+  // The service normally reads the keys again after a day. Here it does after a second.
+  const settings = { DEJAVU_GITHUB_KEYS_MAX_AGE_SECONDS: "1" };
+  const pastMaxAge = () => new Promise((resolve) => setTimeout(resolve, 1100));
+
+  test("a key that GitHub withdraws stops working", async () => {
+    const running = await startService({ settings });
+    try {
+      const repository = running.addRepository();
+      const logIn = async () => (await running.call("GET", lookUp, { token: running.issuer.token(repository) })).status;
+      assert.equal(await logIn(), 200);
+      running.issuer.publishes = "another-key";
+      await pastMaxAge();
+      assert.equal(await logIn(), 401);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  test("while GitHub's keys can't be read again, the old ones work and the log says so", async () => {
+    const running = await startService({ settings });
+    try {
+      const repository = running.addRepository();
+      const logIn = async () => (await running.call("GET", lookUp, { token: running.issuer.token(repository) })).status;
+      running.issuer.publishes = undefined;
+      await pastMaxAge();
+      for (let i = 0; i < 10; i++) assert.equal(await logIn(), 200);
+      assert.equal(running.log.join("").match(/GitHub's keys can't be read again/g)?.length, 1);
+    } finally {
+      await running.stop();
+    }
+  });
 });

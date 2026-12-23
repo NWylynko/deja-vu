@@ -64,21 +64,25 @@ priv fn serve(config: pg.Config)
     let port = std.num.parse_u16(port_text) catch { _ => fail BadSetting { reason: "DEJAVU_PORT is not a port" } }
     let listen_text = std.sys.Env.var_non_empty("DEJAVU_LISTEN_ADDRESS") ?? "127.0.0.1"
     let listen = std.sys.Ipv4Addr.parse(listen_text) catch { _ => fail BadSetting { reason: "DEJAVU_LISTEN_ADDRESS is not an IPv4 address" } }
+    let max_age = std.num.parse_u32(std.sys.Env.var_non_empty("DEJAVU_GITHUB_KEYS_MAX_AGE_SECONDS") ?? "86400") catch {
+        _ => fail BadSetting { reason: "DEJAVU_GITHUB_KEYS_MAX_AGE_SECONDS is not a number of seconds" }
+    }
     let guard = LoginGuard { header: setting("DEJAVU_CLIENT_ADDRESS_HEADER")?, failed: std.sync.Shared.new_mutex(FailedLogins.new()?) }
     defer LoginGuard.close(move guard)
     let github = GithubLogin {
         issuer: std.sys.Env.var_non_empty("DEJAVU_GITHUB_ISSUER") ?? GITHUB_ISSUER,
-        known: std.sync.Shared.new_mutex(KnownKeys { keys: [], read_at: .None, being_read: true }),
+        max_age_ns: max_age.to_u64() * 1_000_000_000,
+        known: std.sync.Shared.new_mutex(KnownKeys { keys: [], read_at: .None, failed_at: .None, being_read: true }),
     }
     defer GithubLogin.close(move github)
     // Before any thread starts, so that all of them leave these signals to this one.
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer std.sys.SignalWatcher.close(move signals) ?? ()
 
-    let idle: std.sync.Channel<pg.Conn> = std.sync.Channel.new(WORKERS)
-    defer std.sync.Channel.close_drain(move idle, { move db => pg.Conn.close(move db) })
+    let idle: std.sync.Channel<Connection> = std.sync.Channel.new(WORKERS)
+    defer std.sync.Channel.close_drain(move idle, { move c => Connection.close(move c) })
     migrate_database(config)?
-    for _ in 0..WORKERS { give_back(idle, connect_database(config)?) }
+    for _ in 0..WORKERS { give_back(idle, Connection { db: connect_database(config)?, given_up: false }) }
 
     let pool = http.WorkerPool.new(http.WorkerConfig {
         workers: WORKERS, max_response_bytes: 67_108_864, offload: http.OffloadOptions { max_in_flight: MAX_CONNECTIONS },

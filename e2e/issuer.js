@@ -6,18 +6,21 @@ import { once } from "node:events";
 const AUDIENCE = "https://dejavu.wylynko.dev";
 const encode = (value) => Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
 
-/** With `hangs`, it accepts requests but answers none until `answer()` is called. */
+/** `publishes` can be changed while it runs: the ID of the key it publishes, or none, which makes it fail.
+ * With `hangs`, it accepts requests but answers none until `answer()` is called. */
 export async function startIssuer({ hangs = false } = {}) {
   const published = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const unpublished = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const kid = "test-key-1";
+  const issuer = { publishes: kid };
   let answer;
   const mayAnswer = hangs ? new Promise((resolve) => { answer = resolve; }) : undefined;
   const server = createServer(async (request, response) => {
     await mayAnswer;
+    if (!issuer.publishes) return response.writeHead(500).end();
     const documents = {
       "/.well-known/openid-configuration": { issuer: url, jwks_uri: `${url}/jwks` },
-      "/jwks": { keys: [{ ...published.publicKey.export({ format: "jwk" }), kid, use: "sig", alg: "RS256" }] },
+      "/jwks": { keys: [{ ...published.publicKey.export({ format: "jwk" }), kid: issuer.publishes, use: "sig", alg: "RS256" }] },
     };
     response.end(JSON.stringify(documents[request.url]));
   });
@@ -43,5 +46,5 @@ export async function startIssuer({ hangs = false } = {}) {
     };
     return `${signed}.${signatures[signature]().toString("base64url")}`;
   }
-  return { url, token, answer, stop: () => { server.close(); server.closeAllConnections(); } };
+  return Object.assign(issuer, { url, token, answer, stop: () => { server.close(); server.closeAllConnections(); } });
 }

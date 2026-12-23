@@ -71,15 +71,33 @@ priv fn limit_silence(fd: std.os.Fd) needs { SocketOptions } {
     assert failed == 0
 }
 
-/// Replaces a connection that broke, or that Postgres closed since its last use.
-pub fn reconnect_if_closed(mut db: pg.Conn, config: pg.Config)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, SocketOptions } fails { pg.Error }
+/// A worker's connection. After any error it is given up, because it may be open and still useless.
+pub struct Connection { db: pg.Conn, given_up: bool }
+
+pub fn Connection.close(move c: Connection) needs { std.sys.Net, std.sys.Poll } {
+    let Connection { db, .. } = move c
+    pg.Conn.close(move db)
+}
+
+/// Replaces a connection that was given up, broke, or was closed by Postgres since its last use.
+///
+/// Then makes sure that this Postgres can write, also for a lookup. After a failover, one that can't
+/// may be behind: it could show a pass, and not the failure that overruled it.
+pub fn make_usable(mut c: Connection, config: pg.Config)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, SocketOptions } fails { pg.Error, Unavailable }
 {
     // Nothing is ever sent to this connection unasked, so this only notices that it is closed.
-    let alive = (try db.poll_notification()) is .Ok(_)
-    if alive && !db.is_closed() { return }
-    let fresh = connect_database(config)?
-    pg.Conn.close(move std.mem.replace(mut db, move fresh))
+    let alive = (try c.db.poll_notification()) is .Ok(_)
+    if c.given_up || !alive || c.db.is_closed() {
+        let fresh = connect_database(config)?
+        pg.Conn.close(move std.mem.replace(mut c.db, move fresh))
+        c.given_up = false
+    }
+    let shown = c.db.simple_query("show transaction_read_only")?
+    if cell(shown[0].rows[0][0]) != "off" {
+        c.given_up = true
+        fail Unavailable { reason: "this Postgres is read-only" }
+    }
 }
 
 /// Whether to blame Postgres being away or busy, rather than this program.
@@ -89,7 +107,8 @@ pub fn is_outage(error: pg.Error) -> bool {
         .Server(e) => {
             // Lost connections, conflicts, too few resources, stopped by the operator or a time limit.
             let outages: Vec<str> = ["08", "40", "53", "55", "57", "58"]
-            outages.contains(e.code[0..2])
+            // 25006: it became read-only a moment ago.
+            outages.contains(e.code[0..2]) || e.code == "25006"
         },
         _ => false,
     }

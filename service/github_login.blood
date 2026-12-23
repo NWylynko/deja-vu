@@ -8,15 +8,15 @@ pub const AUDIENCE: str = "https://dejavu.wylynko.dev"
 priv const CLOCK_LEEWAY_SECONDS: i64 = 60
 
 /// GitHub's keys as last read. The lock is never held while reading them, so nobody else waits.
-pub struct GithubLogin { issuer: str, known: std.sync.Shared<std.sync.Mutex<KnownKeys>> }
-pub struct KnownKeys { keys: Vec<GithubKey>, read_at: Option<u64>, being_read: bool }
+pub struct GithubLogin { issuer: str, max_age_ns: u64, known: std.sync.Shared<std.sync.Mutex<KnownKeys>> }
+pub struct KnownKeys { keys: Vec<GithubKey>, read_at: Option<u64>, failed_at: Option<u64>, being_read: bool }
 
 pub fn GithubLogin.close(move github: GithubLogin) {
     let GithubLogin { known, .. } = move github
     std.sync.Shared.release_mutex(move known)
 }
 
-/// An unknown key ID makes the service ask GitHub again, but at most this often.
+/// An unknown key ID, or keys that are too old, make the service ask GitHub again, but at most this often.
 priv const KEYS_FRESH_NS: u64 = 60_000_000_000
 
 pub struct Unavailable { reason: str }
@@ -32,23 +32,29 @@ pub fn check_github_token(github: GithubLogin, token: str) -> i64
     check_claims(parts.payload, github.issuer, std.sys.Clock.wall().ns / 1_000_000_000)?
 }
 
-priv enum KeySearch { Found(Vec<u8>), NoSuchKey, BeingRead, ReadThem }
+priv enum KeySearch { Found(Vec<u8>), NoSuchKey, BeingRead, ReadThem, ReadThemAgain(Vec<u8>) }
 
 priv fn find_key(github: GithubLogin, kid: str) -> Vec<u8>
     needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, Unavailable }
 {
     let now = std.sys.Clock.now()
+    let max_age = github.max_age_ns
     let search = std.sync.Shared.with_mutex(github.known, { mut known =>
-        let result: KeySearch = .ReadThem
+        let result: KeySearch = .NoSuchKey
         for key in known.keys { if key.kid == kid { result = .Found(key.der.clone()) } }
-        if result is .ReadThem {
-            if known.being_read {
-                result = .BeingRead
-            } else if known.read_at is .Some(at) && now - at < KEYS_FRESH_NS {
-                result = .NoSuchKey
-            } else {
+        let age = now - (known.read_at ?? 0)
+        if result is .Found(der) {
+            // GitHub may have withdrawn it.
+            let just_failed = known.failed_at is .Some(at) && now - at < KEYS_FRESH_NS
+            if age >= max_age && !just_failed && !known.being_read {
                 known.being_read = true
+                result = .ReadThemAgain(der.clone())
             }
+        } else if known.being_read {
+            result = .BeingRead
+        } else if known.read_at.is_none() || age >= KEYS_FRESH_NS {
+            known.being_read = true
+            result = .ReadThem
         }
         result
     })
@@ -60,6 +66,15 @@ priv fn find_key(github: GithubLogin, kid: str) -> Vec<u8>
             read_github_keys(github)?
             find_key(github, kid)?
         },
+        .ReadThemAgain(old) => {
+            let again = try read_github_keys(github)
+            if again is .Err(e) {
+                std.sys.Stdio.eprintln("GitHub's keys can't be read again, so the old ones stay: ${e.reason}")
+                old
+            } else {
+                find_key(github, kid)?
+            }
+        },
     }
 }
 
@@ -69,6 +84,7 @@ pub fn read_github_keys(github: GithubLogin) needs { std.sys.Clock, std.sys.Proc
     let now = std.sys.Clock.now()
     let count = std.sync.Shared.with_mutex(github.known, { mut known =>
         known.being_read = false
+        if fetched is .Err(_) { known.failed_at = .Some(now) }
         if fetched is .Ok(keys) {
             known.keys = keys.clone()
             known.read_at = .Some(now)

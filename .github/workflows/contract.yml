@@ -45,6 +45,13 @@ jobs:
       - run: scripts/blood pkg fetch
       - run: scripts/blood check
       - run: scripts/build
+      # Production runs Postgres 18. The runner comes with an older one.
+      - run: |
+          pg_config --version
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+          /usr/lib/postgresql/18/bin/postgres --version
+          echo "POSTGRES_BIN=/usr/lib/postgresql/18/bin" >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts
         working-directory: e2e
       - run: npm test

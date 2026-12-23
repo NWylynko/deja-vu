@@ -98,6 +98,8 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 **Nothing waits forever:** Postgres stops a statement after 5 seconds, and the service gives up a silent connection after 7. The caller then gets 503. If the connection breaks at the very moment a run is committed, the caller gets 503 although the run may be saved. Sending the same run again is safe.
 
+**When another Postgres takes over,** it can be read-only for a moment, and behind. A lookup there could miss a failure, so the service answers 503 to everything until it reaches a Postgres that can write. It checks this on every request, and gives up a connection after any error.
+
 ## 6. Access
 
 **Recommendation: `https://dejavu.wylynko.dev`, with no secret stored in GitHub.**
@@ -150,6 +152,7 @@ The first slice is saving and looking up results, both logins, `dejavu run` for 
 **Decided: the service and the command are written in Blood 0.0.20.** The reporters some frameworks need stay in each framework's own language. Blood is early pre-alpha: its cryptography and TLS are unaudited, and its ownership checker has known gaps. So the parts that must be right lean on something older:
 
 - **GitHub's login:** OpenSSL's libcrypto, called over FFI, checks the RS256 signature. Only RS256 is accepted, whatever the token says. Blood code reads the token and compares its claims.
+- **GitHub's keys** are read again when a login comes in and they are more than a day old, so a withdrawn key stops working. If that fails, the old ones stay in use.
 - **Outgoing HTTPS:** both programs run `curl`, which checks certificates. The address and the token go to it on standard input, so they never show up in process arguments. Only `https://` addresses are accepted, except on the same machine.
 - **Incoming HTTPS** ends in front of the service, which listens on `127.0.0.1` unless told otherwise. In the image it listens on every address.
 - **Postgres's password login** is the exception: Blood's `pg` package does it with Blood's own SHA-256. The connection must stay on a private network.

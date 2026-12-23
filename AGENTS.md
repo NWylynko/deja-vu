@@ -41,6 +41,7 @@ cd e2e && npm ci && npm test # about four minutes
 
 - **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, and Postgres's own programs. The tests start their own Postgres and make their own keys.
 - **On Debian 12:** `apt install clang-16 libssl-dev postgresql`, then set `BLOOD_CC=clang-16`. Set `POSTGRES_BIN` if `pg_config --bindir` doesn't lead to `initdb`.
+- **CI uses Postgres 18,** as production does. To install it, run `/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh`, install `postgresql-18`, and set `POSTGRES_BIN=/usr/lib/postgresql/18/bin`.
 - The tests play all of the contract's cases. For quick tries, `scripts/blood build dejavu_service.main --dev -o build/dejavu-service` takes seconds. Test the normal build before you push.
 - With `DEJAVU_SERVICE_IMAGE` set to an image, `node --test contract.test.js` plays them against that image. Docker has to run on the same machine.
 

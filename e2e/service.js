@@ -22,7 +22,7 @@ async function freePort() {
 
 const CLIENT_ADDRESS_HEADER = "X-Test-Client-Address";
 
-export async function startService({ issuer: issuerOptions } = {}) {
+export async function startService({ issuer: issuerOptions, settings: moreSettings = {} } = {}) {
   const folder = mkdtempSync(join(tmpdir(), "dejavu-e2e-"));
   const bin = process.env.POSTGRES_BIN ?? execFileSync("pg_config", ["--bindir"], { encoding: "utf8" }).trim();
   const postgresPort = await freePort();
@@ -44,7 +44,7 @@ export async function startService({ issuer: issuerOptions } = {}) {
   const program = join(root, "build/dejavu-service");
   const env = {
     PATH: process.env.PATH, DEJAVU_DATABASE_URL: `${databaseUrl}?sslmode=disable`, DEJAVU_PORT: String(port),
-    DEJAVU_GITHUB_ISSUER: issuer.url, DEJAVU_CLIENT_ADDRESS_HEADER: CLIENT_ADDRESS_HEADER,
+    DEJAVU_GITHUB_ISSUER: issuer.url, DEJAVU_CLIENT_ADDRESS_HEADER: CLIENT_ADDRESS_HEADER, ...moreSettings,
   };
 
   // With DEJAVU_SERVICE_IMAGE, that image runs the service instead. Everything else stays the same.
@@ -69,7 +69,7 @@ export async function startService({ issuer: issuerOptions } = {}) {
   }
 
   const running = {
-    url, issuer, database, log, startPostgres, stopPostgres, startProgram, program, env,
+    url, issuer, database, log, folder, bin, password, databaseUrl, startPostgres, stopPostgres, startProgram, program, env,
 
     /** Every Postgres process, so that a test can freeze them. */
     postgresProcesses() {
