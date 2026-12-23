@@ -11,6 +11,7 @@
   "github-wrong-issuer": { "about": "Another issuer, signed with the right key.", "github": { "claims": { "iss": "https://example.com" } } },
   "github-wrong-key": { "about": "Signed with a key the issuer doesn't publish, under the ID of one it does.", "github": { "signature": "unpublished-key" } },
   "github-unsigned": { "about": "The header says `alg: none`, and the signature is empty.", "github": { "signature": "none" } },
+  "github-public-key-as-secret": { "about": "Signed with HS256, using the issuer's public key as the secret.", "github": { "signature": "public-key-as-secret" } },
   "github-not-listed": { "about": "A repository that isn't on the list.", "github": { "claims": { "repository_id": "999999999999", "repository": "example/not-listed" } } },
   "github-same-name": { "about": "Repository A's name, but another ID.", "github": { "claims": { "repository_id": "999999999999" } } },
   "github-pull-request-target": { "about": "Repository A, from a pull_request_target workflow.", "github": { "claims": { "event_name": "pull_request_target" } } }

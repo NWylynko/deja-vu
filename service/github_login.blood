@@ -1,0 +1,69 @@
+/// GitHub Actions' login: a JSON Web Token that GitHub signs for each job.
+namespace dejavu_service
+
+/// Why a login was refused. It goes to the log, never to the caller.
+pub struct Refused { reason: str }
+
+pub const AUDIENCE: str = "https://dejavu.wylynko.dev"
+priv const CLOCK_LEEWAY_SECONDS: i64 = 60
+
+pub struct SplitToken { signed: str, header: str, payload: str, signature: Vec<u8> }
+
+pub fn split_token(token: str) -> SplitToken fails { Refused } {
+    let parts = token.split(".")
+    if parts.len() != 3 { fail Refused { reason: "not a JSON Web Token" } }
+    SplitToken {
+        signed: "${parts[0]}.${parts[1]}",
+        header: decode_text(parts[0])?,
+        payload: decode_text(parts[1])?,
+        signature: decode_part(parts[2])?,
+    }
+}
+
+priv fn decode_part(part: str) -> Vec<u8> fails { Refused } {
+    std.enc.base64_decode_vec(part, .UrlNoPad) catch { _ => fail Refused { reason: "not base64url" } }
+}
+
+priv fn decode_text(part: str) -> str fails { Refused } {
+    std.bytes.to_str(decode_part(part)?) catch { _ => fail Refused { reason: "not UTF-8" } }
+}
+
+/// The ID of the key the token says it was signed with. Only RS256 is accepted.
+pub fn signing_key_id(header: str) -> str fails { Refused } {
+    let json = parse(header)?
+    if text(json, "alg")? != "RS256" { fail Refused { reason: "not signed with RS256" } }
+    if json.get_view("crit").is_some() { fail Refused { reason: "an extension it calls critical is unknown" } }
+    text(json, "kid")?
+}
+
+/// Checks the claims of a token whose signature is right. Returns the repository's GitHub ID.
+pub fn check_claims(payload: str, issuer: str, now: i64) -> i64 fails { Refused } {
+    let json = parse(payload)?
+    if text(json, "iss")? != issuer { fail Refused { reason: "another issuer" } }
+    if text(json, "aud")? != AUDIENCE { fail Refused { reason: "another audience" } }
+    if now >= seconds(json, "exp")? + CLOCK_LEEWAY_SECONDS { fail Refused { reason: "expired" } }
+    if now < seconds(json, "nbf")? - CLOCK_LEEWAY_SECONDS { fail Refused { reason: "not valid yet" } }
+    if text(json, "event_name")? == "pull_request_target" { fail Refused { reason: "a pull_request_target workflow" } }
+    std.num.parse_i64(text(json, "repository_id")?) catch { _ => fail Refused { reason: "repository_id is not a number" } }
+}
+
+priv fn parse(json: str) -> std.json.Value fails { Refused } {
+    std.json.Value.parse(json) catch { _ => fail Refused { reason: "not JSON" } }
+}
+
+priv fn text(json: std.json.Value, name: str) -> str fails { Refused } {
+    if json.get_view(name) is .Some(value) {
+        if value.as_str() is .Some(found) { return found }
+    }
+    fail Refused { reason: "no $name" }
+}
+
+priv fn seconds(json: std.json.Value, name: str) -> i64 fails { Refused } {
+    if json.get_view(name) is .Some(value) {
+        if value.as_i64() is .Some(found) {
+            // Years far beyond any real token, so adding the leeway can't overflow.
+            if found >= 0 && found < 100_000_000_000 { return found }
+        }
+    }
+    fail Refused { reason: "no $name" }
+}

@@ -2,7 +2,7 @@
 
 Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. An agent commits, runs the project's usual test command, and pushes. On the pull request, CI checks out that same commit. If a test already failed on it, CI fails at once. Otherwise CI skips what passed and runs the rest. When in doubt, a test runs.
 
-It is a small HTTP service on Postgres and one command-line tool. Tests still run under their own framework. Measurements are from 2026-12-23, on Linux x64.
+It is a small HTTP service on Postgres and one command-line tool, both written in Blood (point 11). Tests still run under their own framework. Measurements are from 2026-12-23, on Linux x64.
 
 ## 1. Reporting and skipping
 
@@ -96,7 +96,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 **Recommendation: the CLI, called inside each project's own command.** People and agents keep typing `npm run ci` or `make test`. An MCP server can use the same API later.
 
 - `dejavu run --suite unit -- go test ./...` goes where the project calls the framework itself, so it can add the framework's flags. With a stand-in for `dejavu`, this worked inside `make` or `npm run` for every row in point 1's table.
-- **Without `dejavu` installed,** as for an outside contributor, the tests simply run. Each project commits a tiny `scripts/dejavu` that calls the real tool if it exists, and otherwise runs the plain command. I tried that for each row too. **Without a token,** `dejavu` also just runs the tests. It never passes its token on to them.
+- **Without `dejavu` installed,** as for an outside contributor, the tests simply run. Each project commits `scripts/dejavu`, which calls the real tool if it exists, and otherwise runs the plain command. It also catches a broken tool (point 12). I tried that for each row too. **Without a token,** `dejavu` also just runs the tests. It never passes its token on to them.
 - A command it doesn't know, such as a linter, is recorded as one result. Vulnerability audits stay outside it, because their answer changes without the code changing.
 - `dejavu check --suites unit,lint` lets a job stop before installing anything: it says whether everything passed, and fails if a test failed.
 - `dejavu run --no-skip` runs everything, for releases. Its results replace older ones, as with `--rerun`.
@@ -121,6 +121,41 @@ The first slice is saving and looking up results, both logins, `dejavu run` for 
 - **already-tested, testedtree** cover whole checks only. **teststamp** is per test, but only for pytest.
 - **tiacore, trimtest** predict which tests a change affects, so they skip tests that never ran on this code.
 - **Rerun in cargo-nextest and Node** is per test, but doesn't check that the code is the same. Déjà vu writes Node's file itself.
+
+## 11. Language and toolchain
+
+**Decided: the service and the command are written in Blood 0.0.20.** The reporters some frameworks need stay in each framework's own language. Blood is early pre-alpha: its cryptography and TLS are unaudited, and its ownership checker has known gaps. So the parts that must be right lean on something older:
+
+- **GitHub's login:** OpenSSL's libcrypto, called over FFI, checks the RS256 signature. Only RS256 is accepted, whatever the token says. Blood code reads the token and compares its claims.
+- **Outgoing HTTPS:** both programs run `curl`, which checks certificates. The address and the token go to it on standard input, so they never show up in process arguments. Only `https://` addresses are accepted, except on the same machine.
+- **Incoming HTTPS** ends in front of the service, which listens on `127.0.0.1` only.
+- **Postgres's password login** is the exception: Blood's `pg` package does it with Blood's own SHA-256. The connection must stay on a private network.
+- **The release is pinned** by version and checksum in `scripts/blood`, and Blood's packages by commit and hash in `package.lock`. Nothing upgrades by itself.
+- **Programs are prebuilt** for any x64 processor (`BLOOD_CPU=generic`), so other projects never compile Blood. They need glibc 2.36 or newer, whether built on Debian 12 or Ubuntu 24.04, so they don't run on Ubuntu 22.04. The service also needs OpenSSL 3.
+
+## 12. The safety net
+
+**`scripts/dejavu` doesn't trust the command.** An exit status of 0 can mean "the tests passed" or "the tool did nothing". So the command must also leave a verdict, and the script checks it.
+
+The script makes a new, empty folder and names it in `DEJAVU_REPORT_DIR`. The last thing the command does is to write one line to the file `verdict` in it:
+
+```
+dejavu-verdict-1 passed exit=0 ran=3 skipped=2
+```
+
+The result counts only if all of this holds:
+
+- There is exactly one line, in exactly this form. The number after `verdict` is the format's version.
+- `exit` is the command's real exit status, and it is 0 for `passed` and something else for `failed`.
+- A pass covers at least one test: `ran` and `skipped` aren't both 0. `ran` counts tests that ran, and `skipped` those left out because they had passed.
+
+Otherwise, the script stops whatever is left and runs the plain test command, whose result counts. That covers a command that is missing, crashes, prints garbage or exits 0 without doing anything.
+
+**Hanging:** tests can take an hour, so there is no limit on the whole run. The command writes the process ID of each program it starts to the file `child`. If it runs for 30 seconds while no such program is running, the script stops it and runs the plain command.
+
+**What the tests see:** the command and the script remove `DEJAVU_*` from the tests' environment, so a test can't read the token or write the verdict.
+
+**What it can't catch:** a command that writes a believable but false verdict. The full run before each release is there for that.
 
 ## Rolling out to a project
 

@@ -1,0 +1,65 @@
+/// RS256 signatures, checked by OpenSSL's libcrypto. Blood's own cryptography is unaudited, so it
+/// never decides whether a login is real.
+namespace dejavu_service
+
+@derive(Copy)
+pub struct BadSignature {}
+
+// OpenSSL's handles. Blood refuses these bindings unless `raw` is private ("unsupported effects").
+@repr(transparent)
+priv linear struct Bio { priv raw: u64 }
+@repr(transparent)
+priv linear struct PublicKey { priv raw: u64 }
+@repr(transparent)
+priv linear struct DigestContext { priv raw: u64 }
+
+pub extern service LibCrypto {
+    priv fn bio_from(@ptr data: [u8], len: i32) -> Option<Bio> = "BIO_new_mem_buf";
+    priv fn bio_free(bio: Bio) -> i32 = "BIO_free";
+    priv fn read_public_key(bio: Bio, out: u64) -> Option<PublicKey> = "d2i_PUBKEY_bio";
+    priv fn key_free(key: PublicKey) = "EVP_PKEY_free";
+    priv fn key_bits(key: PublicKey) -> i32 = "EVP_PKEY_get_bits";
+    priv fn context_new() -> Option<DigestContext> = "EVP_MD_CTX_new";
+    priv fn context_free(ctx: DigestContext) = "EVP_MD_CTX_free";
+    priv fn sha256() -> u64 = "EVP_sha256";
+    priv fn verify_init(ctx: DigestContext, pctx: u64, md: u64, engine: u64, key: PublicKey) -> i32 = "EVP_DigestVerifyInit";
+    priv fn verify(ctx: DigestContext, signature: [u8], message: [u8]) -> i32 = "EVP_DigestVerify";
+}
+
+/// Fails unless `signature` is an RS256 signature of `message` by the DER public key `der`.
+pub fn verify_rs256(der: [u8], message: [u8], signature: [u8]) needs { LibCrypto } fails { BadSignature } {
+    let bio = Bio.open(der)?
+    defer Bio.close(move bio)
+    let key = PublicKey.open(bio)?
+    defer PublicKey.close(move key)
+    if LibCrypto.key_bits(key) < 2048 { fail BadSignature {} }
+    let ctx = DigestContext.open()?
+    defer DigestContext.close(move ctx)
+    if LibCrypto.verify_init(ctx, 0, LibCrypto.sha256(), 0, key) != 1 { fail BadSignature {} }
+    if LibCrypto.verify(ctx, signature, message) != 1 { fail BadSignature {} }
+}
+
+priv fn Bio.open(der: [u8]) -> Bio needs { LibCrypto } fails { BadSignature } {
+    match LibCrypto.bio_from(der, der.len().to_i32()) { .Some(bio) => bio, .None => fail BadSignature {} }
+}
+priv fn Bio.close(move bio: Bio) needs { LibCrypto } {
+    let _ = LibCrypto.bio_free(bio)
+    let Bio { raw } = bio
+    let _ = raw
+}
+priv fn PublicKey.open(bio: Bio) -> PublicKey needs { LibCrypto } fails { BadSignature } {
+    match LibCrypto.read_public_key(bio, 0) { .Some(key) => key, .None => fail BadSignature {} }
+}
+priv fn PublicKey.close(move key: PublicKey) needs { LibCrypto } {
+    LibCrypto.key_free(key)
+    let PublicKey { raw } = key
+    let _ = raw
+}
+priv fn DigestContext.open() -> DigestContext needs { LibCrypto } fails { BadSignature } {
+    match LibCrypto.context_new() { .Some(ctx) => ctx, .None => fail BadSignature {} }
+}
+priv fn DigestContext.close(move ctx: DigestContext) needs { LibCrypto } {
+    LibCrypto.context_free(ctx)
+    let DigestContext { raw } = ctx
+    let _ = raw
+}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Builds the service and the command into build/. Needs Clang 16 or newer (`BLOOD_CC` names another).
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build
+scripts/blood build dejavu.main -o build/dejavu
+scripts/blood build dejavu_service.main -o build/dejavu-service

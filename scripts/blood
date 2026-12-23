@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs the one Blood release this repository is built with, and installs it the first time.
+# To move to another release, change the version and the checksum together, then run
+# `scripts/blood pkg update`.
+set -eu
+version=0.0.20
+sha256=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 # Linux x64
+
+home="${XDG_DATA_HOME:-$HOME/.local/share}/deja-vu/blood-$version"
+if [ ! -x "$home/blood" ]; then
+  [ "$(uname -sm)" = "Linux x86_64" ] || { echo "scripts/blood: only Linux x64 is pinned" >&2; exit 1; }
+  mkdir -p "$(dirname "$home")"
+  new=$(mktemp -d "$home.XXXXXX")
+  curl --fail --silent --show-error --location --proto '=https' --output "$new.tar.gz" \
+    "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz"
+  echo "$sha256  $new.tar.gz" | sha256sum --check --quiet
+  tar -xzf "$new.tar.gz" -C "$new"
+  rm "$new.tar.gz"
+  mv "$new" "$home"
+fi
+
+# Any x64 processor, not just the one this was built on.
+export BLOOD_CPU=generic
+exec "$home/blood" "$@"

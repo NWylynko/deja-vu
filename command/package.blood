@@ -1,0 +1,6 @@
+/// The `dejavu` command. The trial has `dejavu run` for `go test`.
+Package {
+    name: "dejavu"
+    entry: "dejavu.main"
+    deps: [Dep { name: "curl_fetch", source: .Path { path: "../curl_fetch" }, caps: [.Process] }]
+}

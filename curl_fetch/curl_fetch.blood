@@ -1,0 +1,75 @@
+/// Outgoing HTTP(S) through the `curl` program. Blood's own TLS is unaudited, so it is never used.
+namespace curl_fetch
+
+pub struct Failed { pub reason: str }
+
+/// The body of a 2xx answer to `GET url`, within `seconds` and at most `max_bytes` long.
+///
+/// The URL and the bearer token go to curl on standard input, so they never show up in the process
+/// list. HTTPS is required, except on this machine.
+pub fn get(url: str, bearer: Option<str>, seconds: u64, max_bytes: u64) -> str
+    needs { std.sys.Process } fails { Failed }
+{
+    let config = "url = \"${quotable(url)?}\"\nmax-time = $seconds\nproto = \"${allowed_scheme(url)?}\"\n"
+    if bearer is .Some(token) {
+        config.push("header = \"Authorization: Bearer ${quotable(token)?}\"\n")
+    }
+    let cmd = std.sys.command("curl")
+    // --disable comes first: it stops curl from reading a ~/.curlrc.
+    for option in ["--disable", "--silent", "--show-error", "--fail", "--config", "-"] {
+        std.sys.arg(mut cmd, option)
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
+    }) catch {
+        e => fail Failed { reason: "could not start curl: $e" },
+    }
+    let body = match (try exchange(mut child, config, max_bytes)) {
+        .Ok(bytes) => bytes,
+        .Err(e) => {
+            std.sys.IoChild.abort(move child)
+            fail e
+        },
+    }
+    let output = std.sys.IoChild.close(move child) catch {
+        e => fail Failed { reason: "lost curl: $e" },
+    }
+    if !(output.status is .Code { code: 0 }) {
+        fail Failed { reason: "curl: ${output.stderr.trim()} (${output.status})" }
+    }
+    body.to_str() catch { _ => fail Failed { reason: "the answer is not UTF-8" } }
+}
+
+priv fn exchange(mut child: std.sys.IoChild, config: str, max_bytes: u64) -> std.bytes.Bytes
+    needs { std.sys.Process } fails { Failed }
+{
+    let body = std.bytes.Bytes.new()
+    try {
+        child.write_all(config)?
+        child.close_stdin()
+        while child.read_stdout_some(mut body)? > 0 {
+            if body.len() > max_bytes { fail Failed { reason: "the answer is over $max_bytes bytes" } }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail Failed { reason: "lost curl halfway" },
+        Failed { reason } => fail Failed { reason: reason.clone() },
+    }
+    body
+}
+
+/// `text`, if nothing in it could end a quoted value in curl's config.
+priv fn quotable(text: str) -> str fails { Failed } {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c <= ' ' || c == '"' || c == '\\' || c > '~' {
+            fail Failed { reason: "the URL or the token has a character that is not allowed" }
+        }
+    }
+    text.clone()
+}
+
+priv fn allowed_scheme(url: str) -> str fails { Failed } {
+    if url.starts_with("https://") { return "=https" }
+    if url.starts_with("http://127.0.0.1:") { return "=http" }
+    fail Failed { reason: "the address must start with https://" }
+}

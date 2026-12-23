@@ -1,0 +1,135 @@
+/// `go test`: which tests to leave out, and what the rest did.
+namespace dejavu
+
+/// `go test` with flags we know don't change which tests run, and package patterns.
+pub struct GoTest { flags: Vec<str>, patterns: Vec<str> }
+
+pub struct NotUnderstood { reason: str }
+
+pub fn GoTest.parse(argv: Vec<str>) -> GoTest fails { NotUnderstood } {
+    if argv.len() < 2 || argv[0] != "go" || argv[1] != "test" {
+        fail NotUnderstood { reason: "the trial only knows `go test`" }
+    }
+    let go = GoTest { flags: [], patterns: [] }
+    for i in 2..argv.len() {
+        let arg = argv[i]
+        if !arg.starts_with("-") {
+            go.patterns.push(arg.clone())
+        } else if go.patterns.len() == 0 && is_known_flag(arg) {
+            go.flags.push(arg.clone())
+        } else {
+            fail NotUnderstood { reason: "`$arg` isn't a flag the trial knows" }
+        }
+    }
+    if go.patterns.len() == 0 { go.patterns.push(".") }
+    go
+}
+
+priv fn is_known_flag(arg: str) -> bool {
+    arg == "-race" || arg == "-short" || arg == "-count=1" || arg.starts_with("-timeout=") || arg.starts_with("-tags=")
+}
+
+/// `go list` flags: the ones that decide which packages there are.
+pub fn GoTest.packages(go: GoTest) -> Vec<str>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { CantRun, std.sys.IoError }
+{
+    let argv: Vec<str> = ["go", "list"]
+    for flag in go.flags { if flag == "-race" || flag.starts_with("-tags=") { argv.push(flag.clone()) } }
+    for pattern in go.patterns { argv.push(pattern.clone()) }
+    let packages: Vec<str> = []
+    for line in output_of(argv)?.lines() { if line.len() > 0 { packages.push(line.clone()) } }
+    packages
+}
+
+/// A test to leave out.
+pub struct PassedTest { package: str, name: str }
+
+/// The recorded passes that `-skip` can name safely, in the packages about to run.
+pub fn can_leave_out(packages: Vec<str>, passed: Vec<str>) -> Vec<PassedTest> {
+    let left_out: Vec<PassedTest> = []
+    for recorded in passed {
+        let parts = recorded.split(" ")
+        if parts.len() == 2 && packages.contains(parts[0]) && is_go_name(parts[1]) {
+            left_out.push(PassedTest { package: parts[0].clone(), name: parts[1].clone() })
+        }
+    }
+    left_out
+}
+
+/// The commands to run: one for each package with passes to leave out, because `-skip` applies to
+/// every package of a command, and one for all the others.
+pub fn GoTest.commands(go: GoTest, packages: Vec<str>, left_out: Vec<PassedTest>) -> Vec<Vec<str>> {
+    let commands: Vec<Vec<str>> = []
+    let whole: Vec<str> = []
+    for package in packages {
+        let names: Vec<str> = []
+        for passed in left_out { if passed.package == package { names.push(passed.name.clone()) } }
+        if names.len() == 0 {
+            whole.push(package.clone())
+        } else {
+            commands.push(go.command("-skip=^(${std.text.join(names, "|")})$", [package.clone()]))
+        }
+    }
+    if whole.len() > 0 { commands.push(go.command("", whole)) }
+    commands
+}
+
+priv fn GoTest.command(go: GoTest, skip: str, packages: Vec<str>) -> Vec<str> {
+    let argv: Vec<str> = ["go", "test", "-json"]
+    argv.append_cloned(go.flags)
+    if skip.len() > 0 { argv.push(skip.clone()) }
+    argv.append_cloned(packages)
+    argv
+}
+
+/// Letters, digits and `_` only, so a name can't mean anything more in Go's `-skip` pattern.
+priv fn is_go_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') { return false }
+    }
+    name.len() > 0
+}
+
+/// What `go test -json` reported.
+pub struct GoReport { ran: u64 = 0, failed: u64 = 0, pending: Map<str, str> = Map.new() }
+
+/// Reads one line of `go test -json`. Returns what to show: like plain `go test`, a test's own
+/// output only if it failed.
+pub fn GoReport.read_line(mut report: GoReport, line: str) -> str {
+    let event = std.json.Value.parse(line) catch { _ => return "$line\n" }
+    let action = field(event, "Action")
+    let test_name = field(event, "Test")
+    let key = "${field(event, "Package")} ${top_level(test_name)}"
+    if action == "output" || action == "build-output" {
+        let text = field(event, "Output")
+        if test_name.len() == 0 { return if text == "PASS\n" { "" } else { text } }
+        let earlier = report.pending.lookup(key) ?? ""
+        report.pending.insert(key, "$earlier$text")
+        return ""
+    }
+    if test_name.len() == 0 || test_name.contains("/") { return "" }
+    if action == "pass" || action == "skip" || action == "fail" {
+        let shown = report.pending.remove(key) ?? ""
+        if action != "skip" { report.ran += 1 }
+        if action == "fail" {
+            report.failed += 1
+            return shown
+        }
+    }
+    ""
+}
+
+/// Output of tests that never ended, such as after a panic.
+pub fn GoReport.take_unfinished(mut report: GoReport) -> str {
+    let left = std.text.join(report.pending.values(), "")
+    report.pending.clear()
+    left
+}
+
+priv fn top_level(test_name: str) -> str { test_name.split("/")[0].clone() }
+
+priv fn field(event: std.json.Value, name: str) -> str {
+    if event.get_view(name) is .Some(value) { return value.as_str() ?? "" }
+    ""
+}
