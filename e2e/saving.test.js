@@ -11,22 +11,24 @@ let world;
 before(async () => { world = await startWorld(); });
 after(() => world.stop());
 
-test("what passed is saved, and the next run on the same code runs nothing", async () => {
-  const at = world.shop();
-  const { env } = await world.login();
-  const first = await world.run(at, { env });
-  assert.deepEqual([first.status, first.ran], [0, everything], first.output);
-  const run = world.saved.at(-1);
-  assert.deepEqual(
-    { ...run, id: 0, results: run.results.map(({ name }) => name.replace("example.com/shop/", "").replace(" ", ".")).sort() },
-    { id: 0, tree: at.tree, commit: at.commit, branch: "agent/cart", suite: "unit", rerun: false, completion: "complete", environment: { os: "linux", arch: process.arch, language: `go@${goVersion}` }, results: everything },
-  );
-  // Another commit with the same code, as after a rebase that changes nothing.
-  at.git("commit", "-q", "--allow-empty", "-m", "again");
-  const second = await world.run(at, { env });
-  assert.deepEqual([second.status, second.ran], [0, []], second.output);
-  assert.match(second.output, /all 5 tests/);
-});
+for (const [what, own] of [["a GitHub token", false], ["a repository token", true]]) {
+  test(`what passed is saved with ${what}, and the next run on the same code runs nothing`, async () => {
+    const at = world.shop();
+    const { env } = await world.login({ own });
+    const first = await world.run(at, { env });
+    assert.deepEqual([first.status, first.ran], [0, everything], first.output);
+    const run = world.saved.at(-1);
+    assert.deepEqual(
+      { ...run, id: 0, results: run.results.map(({ name }) => name.replace("example.com/shop/", "").replace(" ", ".")).sort() },
+      { id: 0, tree: at.tree, commit: at.commit, branch: "agent/cart", suite: "unit", rerun: false, completion: "complete", environment: { os: "linux", arch: process.arch, language: `go@${goVersion}` }, results: everything },
+    );
+    // Another commit with the same code, as after a rebase that changes nothing.
+    at.git("commit", "-q", "--allow-empty", "-m", "again");
+    const second = await world.run(at, { env });
+    assert.deepEqual([second.status, second.ran], [0, []], second.output);
+    assert.match(second.output, /all 5 tests/);
+  });
+}
 
 // Fails while the file that OUTSIDE names exists. That file isn't part of the code.
 const flaky = `if _, err := os.Stat(os.Getenv("OUTSIDE")); err == nil { t.Fatal("wrong total") }`;
