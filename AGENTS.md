@@ -67,7 +67,7 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 
 ### Releases and pull requests
 
-To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own.
+To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own. That pull request also changes the version that `.github/workflows/action.yml` expects, so it needs the `workflows-reviewed` label.
 
 Six checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
 
