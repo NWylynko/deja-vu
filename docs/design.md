@@ -1,6 +1,6 @@
 # Déjà vu: design
 
-Déjà vu remembers which tests passed on which code, so CI doesn't run them again. An agent commits, runs the tests through `dejavu run`, and pushes. On the pull request, CI looks up what already passed on exactly that code, runs known failures first, then whatever is left. When in doubt, a test runs.
+Déjà vu remembers which tests passed on which code, so CI doesn't run them again. An agent commits, runs the tests through `dejavu run`, and pushes. On the pull request, CI checks out that same commit, runs known failures first, then whatever hasn't passed yet. When in doubt, a test runs.
 
 It is a small HTTP service on Postgres and one command-line tool. Tests still run under their own framework. Measurements are from 2026-12-23, on Linux x64.
 
@@ -37,8 +37,13 @@ Passes never carry over to different code, so a line number is safe. A test with
 **Recommendation: the same Git tree, operating system, processor type and language version.**
 
 - Nothing is recorded if there are uncommitted or untracked files before or after the run. Files Git ignores go unnoticed.
-- **If main has moved,** the pull request's merge with main is a different tree, so everything runs. Agents avoid this by merging main before their last full run; `dejavu run` warns when the branch is behind. Recent pull request runs already contained main in 93 of 106 cases in ADM and 52 of 81 in clubhouse-cli.
 - The image and other installed tools are not compared. A workspace never matches a GitHub runner exactly, so nothing would ever be skipped.
+
+**When main has moved, recommendation: pull request CI tests the branch's own commit, and main is tested after each merge.**
+
+- **Why:** by default GitHub checks out a trial merge with main. Once main moves, no agent has tested that code, so everything would run again. That applied to 29 of 81 recent pull request runs in clubhouse-cli and 13 of 106 in ADM. The workflow checks out `github.event.pull_request.head.sha` instead.
+- **What it misses:** two changes that work alone but break together. GitHub blocks only text conflicts. Testing the trial merge has the same gap, because main can move again before the merge. The workflow file still comes from the trial merge, so after a workflow change on main, a branch may need to merge main.
+- **What catches it:** CI on main after each merge. If the branch contained main, the code is the same and its passes count. If not, everything runs, without holding up a pull request.
 
 ## 4. Flaky, skipped and interrupted tests
 
@@ -66,9 +71,9 @@ Passes never carry over to different code, so a line number is safe. A test with
 | `tests` | Repository, suite, name |
 | `results` | Run, test, outcome, milliseconds |
 
-**Size:** one row per test, so 543 for a full ADM run and 1,041 for clubhouse-cli. If every workflow run in ADM, clubhouse-cli and task-tracker last week had saved a full set, that would be about 700,000 rows, or 65 MB. In a test table of a million rows, finding a run's 1,500 results took 7 ms and saving them 83 ms.
+**Size:** one row per test: 543 for a full ADM run and 1,041 for clubhouse-cli. A full set for every workflow run last week in ADM, clubhouse-cli and task-tracker would be about 700,000 rows, or 65 MB. With a million rows, finding 1,500 results took 7 ms and saving them 83 ms.
 
-**Cleanup:** a small GitHub workflow reports each deleted branch. Its rows go a week later, so main's run after the merge can still use them. Everything goes after 30 days, in case a deletion was missed.
+**Cleanup:** a small GitHub workflow reports each deleted branch. Its rows go a day later, so main's run after the merge can still use them. Releases don't need them, because the full run proposed below skips nothing. Everything goes after 30 days, in case a deletion was missed.
 
 ## 6. Access
 
@@ -89,6 +94,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 **Recommendation: the CLI.** CI needs it anyway, and agents have a shell. An MCP server can use the same API later.
 
 - `dejavu run --suite unit -- go test ./...` skips, runs and records. A command it doesn't know, such as a linter, is recorded as one result. Vulnerability audits stay outside it, because their answer changes without the code changing.
+- `dejavu run --no-skip` runs everything and still records it, for releases.
 - `dejavu check --suites unit,lint` says whether everything passed on this code, so a job can stop before installing anything.
 - `dejavu status` lists what passed, failed or is missing.
 
@@ -98,33 +104,42 @@ The service and CLI are one Go program. The "SDKs" are the small reporter files 
 
 **Recommendation: `go test` in clubhouse-cli, not ADM.**
 
-- **clubhouse-cli** needs one framework, and tests are most of the wait: 320 of 391 s in a recent pull request. With every test skipped and nothing cached, compiling still took 65 s in my workspace; `dejavu check` avoids that when everything passed.
-- **ADM** would save about 10 minutes of runner time, but its pull requests take 46 to 48 minutes because of the 35-minute `cluster` job. The wait would drop by only 2 to 8 minutes. Its Node tests skip well: a group of 49 went from 15 s to 0.6 s, with one failing in my copy and running both times.
+- **clubhouse-cli** needs one framework, and tests are most of the wait: 320 of 391 s in a recent pull request. Compiling still takes about a minute when every test is skipped, and `dejavu check` avoids that when everything passed.
+- **ADM** would save about 10 minutes of runner time, but its pull requests take 46 to 48 minutes because of the 35-minute `cluster` job. The wait would drop by only 2 to 8 minutes.
 
-The slice is saving and looking up results, both logins, `dejavu run` for Go and the GitHub action. It works if a pull request whose code already passed finishes in under two and a half minutes. ADM's Node tests come next, then Rust, Vitest and Playwright.
+The slice is saving and looking up results, both logins, `dejavu run` for Go, the GitHub action and the rollout steps below. It works if a pull request whose commit already passed finishes in under two and a half minutes, even when main has moved. ADM's Node tests come next, then Rust, Vitest and Playwright.
 
 ## 10. Existing work to reuse
 
 **Recommendation: reuse the frameworks' own skipping, and build only the service and CLI.** I found nothing that shares exact per-test passes between machines for these frameworks. I tried Go's cache; for the other tools I only read the documentation.
 
-- **Go's own test cache** can be shared between machines through `GOCACHEPROG`, and reuses passes even across commits. It works per package. A result also depends on environment variables the tests read, and on the path and time of repository files they open. I shared one between two checkouts of the same clubhouse-cli commit, using the 47 packages that pass in my workspace:
-  - In the same folder, 45 were reused and the run took 54 s.
-  - In another folder, none were reused without `-trimpath`, and 33 with it.
-  - With another `HOME`, `USER` and `PATH` as well, as on a GitHub runner, 16 were reused. The slowest all ran again, and the run took 678 s.
-
-  **So point 9 stays as it is.** An existing server, vearutop/gocacheprog, worked unchanged and could be added later to save compiling. It has one shared password and stores its data on disk, not in Postgres.
+- **Go's own test cache** can be shared between machines through `GOCACHEPROG`, and reuses passes even across commits. It works per package, and depends on environment variables and file paths the tests use. With two checkouts of one clubhouse-cli commit, it reused 45 of 47 packages in the same folder (54 s). In another folder with another `HOME`, `USER` and `PATH`, as on a GitHub runner, it reused 16, and the slowest all ran again (678 s). **So point 9 stays as it is.** An existing server, vearutop/gocacheprog, worked unchanged and could be added later to speed up main's runs, but it has one shared password and doesn't use Postgres.
 - **already-tested, testedtree:** whole checks only.
 - **teststamp:** per test, but only for pytest.
 - **tiacore, trimtest:** predict which tests a change affects, so they skip tests that never ran on this code. Both are under three months old.
 - **Rerun in cargo-nextest and Node:** per test, but neither checks that the code is the same. Déjà vu writes Node's file itself.
 
+## Rolling out to a project
+
+This is how we adopt Déjà vu in our own projects. The product doesn't enforce it.
+
+1. Add the repository and a token for its agents, and wrap its test commands in `dejavu run`.
+2. Make pull request CI check out the branch's own commit, and run the same tests on main after each merge. clubhouse-cli runs no Go tests on main today.
+3. Stop requiring pull requests to be up to date with main.
+4. Release in batches, at most every 6 hours, unless production is broken for users.
+5. Turn on automatic branch deletion, and add the workflow that reports deleted branches.
+
 ## Question for Nick
 
-**After a merge, should main trust passes from agents' workspaces?** If so, code can be released without ever being tested on a clean machine. I recommend that main counts only passes recorded by GitHub's runners. Pull requests still get the speed-up, but a release may wait for one full run.
+**Should each release get one full test run, with nothing skipped, on the exact commit going live?** I recommend yes. Main can then trust agents' passes between releases, and merges never wait. It is also the only run certain to catch Déjà vu skipping a test by mistake, or a test that passes only in an agent's workspace.
+
+- **Cost:** each batch goes live later by one full run: about 7 minutes for clubhouse-cli and 48 for ADM. If it fails, the batch waits for a fix.
+- **Urgent fixes:** when users are affected, I'd release at once and do the full run alongside.
+- **If you say no:** code can go live having been tested only in agents' workspaces.
 
 ## Not checked
 
-- GitHub's login, the deleted-branch workflow and the action: these come from GitHub's documentation.
+- GitHub's login, the action, and whether the deleted-branch workflow also runs for automatic deletions: I only read GitHub's documentation.
 - Go's shared cache on a real GitHub runner, or with `-race`.
 - macOS, Windows, ARM, Playwright with a real browser, and the real Postgres cluster.
 - Whether agents run clubhouse-cli's full tests in their workspaces today.
