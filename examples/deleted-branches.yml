@@ -1,0 +1,17 @@
+# Copy this to .github/workflows/. It starts working once it is on the default branch.
+# GitHub also runs it for branches it deletes by itself after a merge.
+name: deleted-branches
+
+on: delete
+
+permissions: {}
+
+jobs:
+  report:
+    if: github.event.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write # Déjà vu's login. No secret is needed.
+    steps:
+      - uses: NWylynko/deja-vu/deleted-branch@FULL_COMMIT_SHA

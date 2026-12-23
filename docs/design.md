@@ -207,7 +207,8 @@ This is how we adopt Déjà vu in our own projects. The product doesn't enforce 
 
 ## Not checked
 
-- GitHub's login, the action, the run attempt number, and whether the deleted-branch workflow also runs for automatic deletions: I only read GitHub's documentation.
+- The action on a real pull request from a fork, and across separate runs. CI runs it with GitHub's real login, but against a service on the same machine.
+- The deleted-branch workflow in our own repositories, because it only runs once it is on `main`. In public repositories that delete branches automatically, the same kind of workflow started 4 to 18 seconds after a merge. A merge that a workflow makes with its own `GITHUB_TOKEN` starts none, so those results go after 30 days.
 - Go's shared cache on a real GitHub runner, or with `-race`.
 - macOS, Windows, ARM, Playwright with a real browser, and the real Postgres cluster.
 - Whether clubhouse-cli's full tests pass in agents' workspaces. In mine, two of its 49 Go packages had one failing test each.

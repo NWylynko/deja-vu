@@ -1,0 +1,5 @@
+{
+  "suites": {
+    "unit": { "command": ["go", "test", "-count=1", "./..."], "language": "go@1.27.5" }
+  }
+}

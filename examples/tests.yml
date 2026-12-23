@@ -1,0 +1,37 @@
+# Copy this to .github/workflows/ and change the suite, the tools and the test command to yours.
+name: tests
+
+on:
+  pull_request: # Never `pull_request_target`.
+  push:
+    branches: [main] # Tests main after each merge. If the pull request contained main, its passes count.
+
+permissions: {}
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # Déjà vu's login. No secret is needed.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The branch's own commit, which was tested before the push, instead of a trial merge with main.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      # Before anything is installed. Fails here if a test already failed on this code.
+      - uses: NWylynko/deja-vu@FULL_COMMIT_SHA
+        id: dejavu
+        with:
+          suites: unit
+
+      # Every later step has this `if`. It must compare with `passed`, so that anything else runs the tests.
+      - if: steps.dejavu.outputs.answer != 'passed'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5 # The same as in dejavu.json.
+      # Your own test command. Somewhere in it is: scripts/dejavu run --suite unit -- go test ./...
+      - if: steps.dejavu.outputs.answer != 'passed'
+        run: make test

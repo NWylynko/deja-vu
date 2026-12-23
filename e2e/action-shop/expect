@@ -1,0 +1,12 @@
+#!/bin/bash
+# Runs the sample project's tests as a project would, and checks the exit status and which tests ran.
+#   expect 0 "TestAdd TestPay"
+# GitHub's attempt number is 1 unless ATTEMPT says otherwise, so "Re-run jobs" also works on this workflow.
+set -euo pipefail
+export MARKS="$RUNNER_TEMP/marks"
+rm -f "$MARKS"
+status=0
+GITHUB_RUN_ATTEMPT="${ATTEMPT:-1}" deja-vu/scripts/dejavu run --suite unit -- go test -count=1 ./... || status=$?
+ran=$(if [ -e "$MARKS" ]; then sort "$MARKS" | xargs; fi)
+echo "exit status $status, ran: $ran"
+if [ "$status $ran" != "$1 $2" ]; then echo "::error::expected exit status $1, ran: $2"; exit 1; fi
