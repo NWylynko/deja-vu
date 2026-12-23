@@ -40,9 +40,11 @@ jobs:
           docker buildx build -f dev-image/Dockerfile --provenance=false \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --output "type=oci,dest=$RUNNER_TEMP/dev-image.tar,name=dejavu-dev-image:latest" .
+            --output "type=docker,oci-mediatypes=true,dest=$RUNNER_TEMP/dev-image.tar,name=dejavu-dev-image:latest" .
           ls -lh "$RUNNER_TEMP/dev-image.tar"
       - run: docker load --input "$RUNNER_TEMP/dev-image.tar"
+      - name: The publishing job can read the file
+        run: skopeo inspect --format '{{.Digest}}' "oci-archive:$RUNNER_TEMP/dev-image.tar"
       - run: dev-image/smoke-test dejavu-dev-image:latest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
