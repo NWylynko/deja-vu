@@ -1,0 +1,31 @@
+/// Who is calling: a repository's own token, or a GitHub Actions job. Either decides the repository.
+namespace dejavu_service
+
+pub const TOKEN_PREFIX: str = "dejavu_"
+
+/// Finds the token, and notes at most once a minute that it is used.
+priv const FIND_TOKEN: str = """
+with found as (
+  select id, repository_id, last_used_at from tokens where hash = decode($1, 'hex') and revoked_at is null
+), noted as (
+  update tokens set last_used_at = now() from found
+  where tokens.id = found.id and (found.last_used_at is null or found.last_used_at < now() - interval '1 minute')
+)
+select repository_id::text from found
+"""
+
+/// The ID in `repositories`.
+pub fn log_in(mut db: pg.Conn, token: str, github: GithubLogin) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Stdio, LibCrypto }
+    fails { Refused, Unavailable, pg.Error }
+{
+    if token.starts_with(TOKEN_PREFIX) {
+        let found = db.query(FIND_TOKEN, [pg.Param.text(sha256_hex(token))], 1, .Auto)?.rows
+        if found.len() == 0 { fail Refused { reason: "unknown or revoked repository token" } }
+        return cell(found[0][0])
+    }
+    let github_id = check_github_token(github, token)?
+    let found = db.query("select id::text from repositories where github_id = $1::bigint", [pg.Param.text("$github_id")], 2, .Auto)?.rows
+    if found.len() == 0 { fail Refused { reason: "repository $github_id is not on the list" } }
+    cell(found[0][0])
+}

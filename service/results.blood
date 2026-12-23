@@ -3,8 +3,6 @@ namespace dejavu_service
 
 pub struct ResultsQuery { tree: str = "", suite: str = "", os: str = "", arch: str = "", language: str = "" }
 
-pub struct InvalidRequest { message: str }
-
 @derive(std.Json)
 pub struct Results { complete: bool, now: str, results: Vec<CountedResult> }
 
@@ -56,11 +54,6 @@ pub fn look_up_results(mut db: pg.Conn, repository: str, q: ResultsQuery) -> Res
     Results { complete: results.len() > 0 && cell(rows[0][1]) == "true", now: cell(rows[0][0]), results }
 }
 
-/// A column as text. Postgres is set to send UTF-8.
-pub fn cell(value: Option<Vec<u8>>) -> str {
-    match value { .Some(bytes) => std.sys.decode_utf8_lossy(bytes), .None => "" }
-}
-
 /// Reads the query strictly, because a newer command may rely on a parameter this service overlooks.
 pub fn parse_results_query(raw: str) -> ResultsQuery fails { InvalidRequest } {
     let q = ResultsQuery {}
@@ -76,35 +69,13 @@ pub fn parse_results_query(raw: str) -> ResultsQuery fails { InvalidRequest } {
             _ => fail InvalidRequest { message: "unknown parameter ${param.key}" },
         }
     }
-    if !(q.tree.len() == 40 || q.tree.len() == 64) || !only(q.tree, "0123456789abcdef") { fail InvalidRequest { message: "tree must be a full Git object ID" } }
-    if q.suite.len() == 0 || q.suite.len() > 64 || !only(q.suite, "abcdefghijklmnopqrstuvwxyz0123456789._-") || !only(q.suite[0..1], "abcdefghijklmnopqrstuvwxyz0123456789") {
-        fail InvalidRequest { message: "suite must be a short lowercase label" }
-    }
-    if !(q.os == "linux" || q.os == "macos" || q.os == "windows") { fail InvalidRequest { message: "os must be linux, macos or windows" } }
-    if !(q.arch == "x64" || q.arch == "arm64") { fail InvalidRequest { message: "arch must be x64 or arm64" } }
-    if !is_language(q.language) { fail InvalidRequest { message: "language must be a name, @ and a version" } }
+    check_git_id(q.tree, "tree")?
+    check_suite(q.suite)?
+    check_environment(q.os, q.arch, q.language)?
     q
 }
 
 priv fn set_once(mut field: str, param: std.url.Param) fails { InvalidRequest } {
     if field.len() > 0 { fail InvalidRequest { message: "${param.key} is given twice" } }
     field = param.value.clone()
-}
-
-/// The contract's `^[a-z][a-z0-9+#-]*@[0-9][0-9A-Za-z.+-]*$`, at most 100 characters.
-priv fn is_language(text: str) -> bool {
-    let parts = text.split("@")
-    if parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 || text.len() > 100 { return false }
-    only(parts[0][0..1], "abcdefghijklmnopqrstuvwxyz")
-        && only(parts[0], "abcdefghijklmnopqrstuvwxyz0123456789+#-")
-        && only(parts[1][0..1], "0123456789")
-        && only(parts[1], "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+-")
-}
-
-priv fn only(text: str, allowed: str) -> bool {
-    for i in 0..text.len() {
-        let c = text.byte(i)
-        if c >= 0x80 || !allowed.contains(text[i..i + 1]) { return false }
-    }
-    true
 }

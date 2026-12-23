@@ -1,0 +1,61 @@
+/// The rules for the values both saving and looking up take, as in the contract's schemas.
+namespace dejavu_service
+
+pub struct InvalidRequest { message: str }
+
+priv const LOWER: str = "abcdefghijklmnopqrstuvwxyz"
+priv const DIGITS: str = "0123456789"
+
+pub fn check_git_id(text: str, field: str) fails { InvalidRequest } {
+    if !(text.len() == 40 || text.len() == 64) || !only(text, "0123456789abcdef") { fail InvalidRequest { message: "$field must be a full Git object ID" } }
+}
+
+pub fn check_suite(text: str) fails { InvalidRequest } {
+    if text.len() == 0 || text.len() > 64 || !only(text, "$LOWER$DIGITS._-") || !only(text[0..1], "$LOWER$DIGITS") {
+        fail InvalidRequest { message: "suite must be a short lowercase label" }
+    }
+}
+
+pub fn check_environment(os: str, arch: str, language: str) fails { InvalidRequest } {
+    if !(os == "linux" || os == "macos" || os == "windows") { fail InvalidRequest { message: "os must be linux, macos or windows" } }
+    if !(arch == "x64" || arch == "arm64") { fail InvalidRequest { message: "arch must be x64 or arm64" } }
+    if !is_language(language) { fail InvalidRequest { message: "language must be a name, @ and a version" } }
+}
+
+pub fn check_branch(text: str) fails { InvalidRequest } {
+    let fine = characters(text) >= 1 && characters(text) <= 255
+    for i in 0..text.len() { if text.byte(i) <= ' ' || text.byte(i) == 0x7f { fine = false } }
+    if !fine { fail InvalidRequest { message: "a branch has 1 to 255 characters, without spaces or control characters" } }
+}
+
+/// A test's name or title.
+pub fn check_label(text: str, field: str) fails { InvalidRequest } {
+    let fine = characters(text) >= 1 && characters(text) <= 1000
+    for i in 0..text.len() { if text.byte(i) == 0 { fine = false } }
+    if !fine { fail InvalidRequest { message: "$field must have 1 to 1000 characters, without NUL" } }
+}
+
+/// The contract's `^[a-z][a-z0-9+#-]*@[0-9][0-9A-Za-z.+-]*$`, at most 100 characters.
+priv fn is_language(text: str) -> bool {
+    let parts = text.split("@")
+    if parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 || text.len() > 100 { return false }
+    only(parts[0][0..1], LOWER)
+        && only(parts[0], "$LOWER$DIGITS+#-")
+        && only(parts[1][0..1], DIGITS)
+        && only(parts[1], "${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZ$LOWER.+-")
+}
+
+/// Characters, not bytes: UTF-8 marks every byte that only continues one.
+priv fn characters(text: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..text.len() { if text.byte(i) < 0x80 || text.byte(i) >= 0xc0 { count += 1 } }
+    count
+}
+
+priv fn only(text: str, allowed: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 0x80 || !allowed.contains(text[i..i + 1]) { return false }
+    }
+    true
+}

@@ -1,0 +1,37 @@
+/// Counts failed logins by address, in memory.
+namespace dejavu_service
+
+priv const FAILED_LOGIN_LIMIT: u64 = 100
+priv const FAILED_LOGIN_WINDOW_NS: u64 = 60_000_000_000
+
+pub struct FailedLogins {
+    /// When each address failed, oldest first.
+    by_address: std.SecureMap<str, Vec<u64>>,
+    swept_at: u64,
+}
+
+pub fn FailedLogins.new() -> FailedLogins needs { std.sys.Random } fails { std.sys.IoError } {
+    FailedLogins { by_address: std.SecureMap.new()?, swept_at: 0 }
+}
+
+pub fn FailedLogins.is_blocked(f: FailedLogins, address: str, now: u64) -> bool {
+    match f.by_address.get_view_str(address) { .Some(times) => recent(times, now) >= FAILED_LOGIN_LIMIT, .None => false }
+}
+
+pub fn FailedLogins.add(mut f: FailedLogins, address: str, now: u64) {
+    if now - f.swept_at >= FAILED_LOGIN_WINDOW_NS {
+        f.by_address.retain({ _, times => recent(times, now) > 0 })
+        f.swept_at = now
+    }
+    let times = f.by_address.remove(address) ?? []
+    let old = times.len() - recent(times, now)
+    let kept = times.slice(old, times.len())
+    kept.push(now)
+    f.by_address.insert(address.clone(), move kept)
+}
+
+priv fn recent(times: Vec<u64>, now: u64) -> u64 {
+    let count: u64 = 0
+    for at in times { if now - at < FAILED_LOGIN_WINDOW_NS { count += 1 } }
+    count
+}

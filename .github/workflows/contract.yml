@@ -49,8 +49,45 @@ jobs:
         working-directory: e2e
       - run: npm test
         working-directory: e2e
+      # The image holds the program tested above, so this only shows that it also works in there.
+      - run: docker build -f service/Dockerfile -t deja-vu-service build
+      - run: node --test --test-timeout=90000 contract.test.js
+        working-directory: e2e
+        env:
+          DEJAVU_SERVICE_IMAGE: deja-vu-service
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x64
           path: build/
           retention-days: 7
+
+  # Publishes the image, with the exact program the job above tested. Only from main.
+  service-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [contract, service-and-command]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64
+          path: build/
+      - name: Build and push
+        env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/nwylynko/deja-vu-service
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build -f service/Dockerfile \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" build
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"

@@ -6,11 +6,15 @@ import { once } from "node:events";
 const AUDIENCE = "https://dejavu.wylynko.dev";
 const encode = (value) => Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
 
-export async function startIssuer() {
+/** With `hangs`, it accepts requests but answers none until `answer()` is called. */
+export async function startIssuer({ hangs = false } = {}) {
   const published = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const unpublished = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const kid = "test-key-1";
-  const server = createServer((request, response) => {
+  let answer;
+  const mayAnswer = hangs ? new Promise((resolve) => { answer = resolve; }) : undefined;
+  const server = createServer(async (request, response) => {
+    await mayAnswer;
     const documents = {
       "/.well-known/openid-configuration": { issuer: url, jwks_uri: `${url}/jwks` },
       "/jwks": { keys: [{ ...published.publicKey.export({ format: "jwk" }), kid, use: "sig", alg: "RS256" }] },
@@ -39,5 +43,5 @@ export async function startIssuer() {
     };
     return `${signed}.${signatures[signature]().toString("base64url")}`;
   }
-  return { url, token, stop: () => server.close() };
+  return { url, token, answer, stop: () => { server.close(); server.closeAllConnections(); } };
 }

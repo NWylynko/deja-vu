@@ -7,6 +7,80 @@ pub struct Refused { reason: str }
 pub const AUDIENCE: str = "https://dejavu.wylynko.dev"
 priv const CLOCK_LEEWAY_SECONDS: i64 = 60
 
+/// GitHub's keys as last read. The lock is never held while reading them, so nobody else waits.
+pub struct GithubLogin { issuer: str, known: std.sync.Shared<std.sync.Mutex<KnownKeys>> }
+pub struct KnownKeys { keys: Vec<GithubKey>, read_at: Option<u64>, being_read: bool }
+
+pub fn GithubLogin.close(move github: GithubLogin) {
+    let GithubLogin { known, .. } = move github
+    std.sync.Shared.release_mutex(move known)
+}
+
+/// An unknown key ID makes the service ask GitHub again, but at most this often.
+priv const KEYS_FRESH_NS: u64 = 60_000_000_000
+
+pub struct Unavailable { reason: str }
+
+/// The GitHub ID of the repository whose workflow this token was made for.
+pub fn check_github_token(github: GithubLogin, token: str) -> i64
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio, LibCrypto } fails { Refused, Unavailable }
+{
+    let parts = split_token(token)?
+    let kid = signing_key_id(parts.header)?
+    let der = find_key(github, kid)?
+    verify_rs256(der, parts.signed, parts.signature) catch { _ => fail Refused { reason: "wrong signature" } }
+    check_claims(parts.payload, github.issuer, std.sys.Clock.wall().ns / 1_000_000_000)?
+}
+
+priv enum KeySearch { Found(Vec<u8>), NoSuchKey, BeingRead, ReadThem }
+
+priv fn find_key(github: GithubLogin, kid: str) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, Unavailable }
+{
+    let now = std.sys.Clock.now()
+    let search = std.sync.Shared.with_mutex(github.known, { mut known =>
+        let result: KeySearch = .ReadThem
+        for key in known.keys { if key.kid == kid { result = .Found(key.der.clone()) } }
+        if result is .ReadThem {
+            if known.being_read {
+                result = .BeingRead
+            } else if known.read_at is .Some(at) && now - at < KEYS_FRESH_NS {
+                result = .NoSuchKey
+            } else {
+                known.being_read = true
+            }
+        }
+        result
+    })
+    match move search {
+        .Found(der) => der,
+        .NoSuchKey => fail Refused { reason: "GitHub publishes no key with this ID" },
+        .BeingRead => fail Unavailable { reason: "GitHub's keys are still being read" },
+        .ReadThem => {
+            read_github_keys(github)?
+            find_key(github, kid)?
+        },
+    }
+}
+
+/// Only for whoever set `being_read`.
+pub fn read_github_keys(github: GithubLogin) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Unavailable } {
+    let fetched = try fetch_github_keys(github.issuer)
+    let now = std.sys.Clock.now()
+    let count = std.sync.Shared.with_mutex(github.known, { mut known =>
+        known.being_read = false
+        if fetched is .Ok(keys) {
+            known.keys = keys.clone()
+            known.read_at = .Some(now)
+        }
+        known.keys.len()
+    })
+    match fetched {
+        .Ok(_) => std.sys.Stdio.eprintln("GitHub's keys are read: $count"),
+        .Err(e) => fail Unavailable { reason: "GitHub's keys: ${e.reason}" },
+    }
+}
+
 pub struct SplitToken { signed: str, header: str, payload: str, signature: Vec<u8> }
 
 pub fn split_token(token: str) -> SplitToken fails { Refused } {

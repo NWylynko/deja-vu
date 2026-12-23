@@ -11,7 +11,18 @@ priv struct Jwk { kid: str, kty: str, n: str, e: str }
 /// One public key in the DER form OpenSSL reads.
 pub struct GithubKey { kid: str, der: Vec<u8> }
 
+pub struct KeysUnreadable { reason: str }
+
 pub fn fetch_github_keys(issuer: str) -> Vec<GithubKey>
+    needs { std.sys.Process } fails { KeysUnreadable }
+{
+    try { fetch_and_decode(issuer)? } catch {
+        curl_fetch.Failed { reason } => fail KeysUnreadable { reason },
+        _ => fail KeysUnreadable { reason: "the answer isn't a set of keys" },
+    }
+}
+
+priv fn fetch_and_decode(issuer: str) -> Vec<GithubKey>
     needs { std.sys.Process } fails { curl_fetch.Failed, std.json.Bad, std.Malformed }
 {
     let discovery = std.json.decode<Discovery>(curl_fetch.get("$issuer/.well-known/openid-configuration", .None, 5, 100_000)?)?

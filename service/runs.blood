@@ -1,0 +1,255 @@
+/// `POST /v1/runs`: saves a run and its results, whole or not at all.
+namespace dejavu_service
+
+pub struct Run {
+    id: str, tree: str, commit: str, branch: Option<str>, suite: str, os: str, arch: str, language: str,
+    rerun: bool, completion: str,
+    /// One entry for each result, in the order they were sent.
+    names: Vec<Option<str>>, titles: Vec<Option<str>>, outcomes: Vec<Option<str>>, milliseconds: Vec<i64>,
+}
+
+@derive(std.Json)
+pub struct SavedRun { id: str, recordedAt: str }
+
+pub struct RunIdConflict {}
+
+/// Saves in one repository wait for each other here. So a later `runs.id` also means a later time.
+priv const LOCK_REPOSITORY: str = "select id from repositories where id = $1::bigint for no key update"
+
+/// The run with this ID, if there is one, and whether it is the same as the one sent.
+priv const FIND_SAME_RUN: str = """
+with sent as (
+  select * from unnest($11::text[], $12::text[], $13::text[], $14::integer[]) as sent (name, title, outcome, milliseconds)
+), saved as (
+  select tests.name, results.title, results.outcome, results.milliseconds
+  from runs join results on results.run_id = runs.id join tests on tests.id = results.test_id
+  where runs.repository_id = $1::bigint and runs.run_id = $2::uuid
+)
+select
+  to_char(recorded_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+  ((tree, commit, branch, suite, os, arch, language, rerun::text, completion)
+    is not distinct from ($3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::text, $15::text)
+    and not exists (select * from sent except select * from saved)
+    and not exists (select * from saved except select * from sent))::text
+from runs where repository_id = $1::bigint and run_id = $2::uuid
+"""
+
+priv const INSERT_RUN: str = """
+insert into runs (repository_id, run_id, tree, commit, branch, suite, os, arch, language, rerun, completion, recorded_at)
+values ($1::bigint, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10::boolean, $11, clock_timestamp())
+returning id::text, to_char(recorded_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+"""
+
+priv const INSERT_TESTS: str = """
+insert into tests (repository_id, suite, name, name_hash)
+select $1::bigint, $2, name, sha256(convert_to(name, 'UTF8')) from unnest($3::text[]) as name
+on conflict (repository_id, suite, name_hash) do nothing
+"""
+
+priv const INSERT_RESULTS: str = """
+insert into results (run_id, test_id, outcome, title, milliseconds)
+select $1::bigint, tests.id, sent.outcome, sent.title, sent.milliseconds
+from unnest($4::text[], $5::text[], $6::text[], $7::integer[]) as sent (name, title, outcome, milliseconds)
+join tests on tests.repository_id = $2::bigint and tests.suite = $3 and tests.name_hash = sha256(convert_to(sent.name, 'UTF8'))
+"""
+
+pub fn save_run(mut db: pg.Conn, repository: str, run: Run) -> SavedRun
+    needs { std.sys.Net, std.sys.Poll } fails { pg.Error, RunIdConflict, Refused }
+{
+    let names = pg.Param.text(pg.encode_text_array(run.names))
+    let titles = pg.Param.text(pg.encode_text_array(run.titles))
+    let outcomes = pg.Param.text(pg.encode_text_array(run.outcomes))
+    let milliseconds = pg.Param.text(pg.encode_int_array(run.milliseconds))
+    let branch = match run.branch { .Some(name) => pg.Param.text(name), .None => pg.Param.null() }
+    db.tx { mut tx =>
+        if tx.query(LOCK_REPOSITORY, [pg.Param.text(repository)], 3, .Auto)?.rows.len() == 0 { fail Refused { reason: "the repository was just removed" } }
+        let same = tx.query(FIND_SAME_RUN, [
+            pg.Param.text(repository), pg.Param.text(run.id), pg.Param.text(run.tree), pg.Param.text(run.commit), branch.clone(),
+            pg.Param.text(run.suite), pg.Param.text(run.os), pg.Param.text(run.arch), pg.Param.text(run.language), pg.Param.text("${run.rerun}"),
+            names.clone(), titles.clone(), outcomes.clone(), milliseconds.clone(), pg.Param.text(run.completion),
+        ], 4, .Auto)?.rows
+        if same.len() > 0 {
+            if cell(same[0][1]) != "true" { fail RunIdConflict {} }
+            SavedRun { id: run.id.clone(), recordedAt: cell(same[0][0]) }
+        } else {
+            let saved = tx.query(INSERT_RUN, [
+                pg.Param.text(repository), pg.Param.text(run.id), pg.Param.text(run.tree), pg.Param.text(run.commit), branch.clone(),
+                pg.Param.text(run.suite), pg.Param.text(run.os), pg.Param.text(run.arch), pg.Param.text(run.language), pg.Param.text("${run.rerun}"), pg.Param.text(run.completion),
+            ], 5, .Auto)?.rows
+            let _ = tx.exec(INSERT_TESTS, [pg.Param.text(repository), pg.Param.text(run.suite), names.clone()], 6, .Auto)?
+            let inserted = tx.exec(INSERT_RESULTS, [
+                pg.Param.text(cell(saved[0][0])), pg.Param.text(repository), pg.Param.text(run.suite),
+                names.clone(), titles.clone(), outcomes.clone(), milliseconds.clone(),
+            ], 7, .Auto)?
+            if inserted != run.names.len().to_i64() { fail pg.Error.Protocol("saved $inserted of ${run.names.len()} results") }
+            SavedRun { id: run.id.clone(), recordedAt: cell(saved[0][1]) }
+        }
+    }?
+}
+
+/// Reads the body strictly: a newer command may rely on a field this service overlooks.
+pub fn parse_run(body: [u8]) -> Run fails { InvalidRequest } {
+    let run = try { read_run(std.bytes.to_str(body)?)? } catch {
+        InvalidRequest { message } => fail InvalidRequest { message },
+        std.json.Bad { .. } => fail InvalidRequest { message: "the body is not JSON of the right shape" },
+        std.Malformed { .. } => fail InvalidRequest { message: "the body is not UTF-8" },
+    }
+    check_run_id(run.id)?
+    check_git_id(run.tree, "tree")?
+    check_git_id(run.commit, "commit")?
+    if run.branch is .Some(name) { check_branch(name)? }
+    check_suite(run.suite)?
+    check_environment(run.os, run.arch, run.language)?
+    if !(run.completion == "complete" || run.completion == "incomplete" || run.completion == "interrupted") {
+        fail InvalidRequest { message: "completion must be complete, incomplete or interrupted" }
+    }
+    let sorted: Vec<str> = []
+    for i in 0..run.names.len() {
+        let name = run.names[i].clone() ?? ""
+        let outcome = run.outcomes[i].clone() ?? ""
+        check_label(name, "name")?
+        if run.titles[i] is .Some(title) { check_label(title, "title")? }
+        if !(outcome == "passed" || outcome == "failed") { fail InvalidRequest { message: "outcome must be passed or failed" } }
+        if outcome == "failed" && run.completion == "interrupted" { fail InvalidRequest { message: "an interrupted run can't have failures" } }
+        if run.milliseconds[i] < 0 || run.milliseconds[i] > 2147483647 { fail InvalidRequest { message: "milliseconds must be from 0 to 2147483647" } }
+        sorted.push(name)
+    }
+    sorted.sort_unstable()
+    for i in 1..sorted.len() {
+        if sorted[i] == sorted[i - 1] { fail InvalidRequest { message: "a test is listed twice" } }
+    }
+    run
+}
+
+priv fn check_run_id(id: str) fails { InvalidRequest } {
+    let parts = id.split("-")
+    let lengths: [u64; 5] = [8, 4, 4, 4, 12]
+    let fine = parts.len() == 5
+    if fine {
+        for i in 0..5 { if parts[i].len() != lengths[i] || !only(parts[i], "0123456789abcdef") { fine = false } }
+    }
+    if !fine { fail InvalidRequest { message: "id must be a UUID in lowercase" } }
+}
+
+priv fn read_run(body: str) -> Run fails { InvalidRequest, std.json.Bad, std.Malformed } {
+    let id: Option<str> = .None
+    let tree: Option<str> = .None
+    let commit: Option<str> = .None
+    let branch: Option<str> = .None
+    let suite: Option<str> = .None
+    let environment: Option<(str, str, str)> = .None
+    let rerun: Option<bool> = .None
+    let completion: Option<str> = .None
+    let names: Vec<Option<str>> = []
+    let titles: Vec<Option<str>> = []
+    let outcomes: Vec<Option<str>> = []
+    let milliseconds: Vec<i64> = []
+    let has_results: Option<bool> = .None
+
+    let object = std.json.Cursor.new(body)
+    while object.next_field()? is .Some(field) {
+        let value = field.value
+        match std.bytes.to_str(field.key_raw)? {
+            "id" => set_field(mut id, "id", read_text(value)?)?,
+            "tree" => set_field(mut tree, "tree", read_text(value)?)?,
+            "commit" => set_field(mut commit, "commit", read_text(value)?)?,
+            "branch" => set_field(mut branch, "branch", read_text(value)?)?,
+            "suite" => set_field(mut suite, "suite", read_text(value)?)?,
+            "environment" => set_field(mut environment, "environment", read_environment(value)?)?,
+            "rerun" => set_field(mut rerun, "rerun", value.as_bool()?)?,
+            "completion" => set_field(mut completion, "completion", read_text(value)?)?,
+            "results" => {
+                set_field(mut has_results, "results", true)?
+                while value.next_elem()? is .Some(result) {
+                    read_result(result, mut names, mut titles, mut outcomes, mut milliseconds)?
+                }
+            },
+            name => fail InvalidRequest { message: "unknown field $name" },
+        }
+    }
+    if !object.at_end() { fail InvalidRequest { message: "something follows the JSON" } }
+    let _ = needed(has_results, "results")?
+    let (os, arch, language) = needed(environment, "environment")?
+    Run {
+        id: needed(id, "id")?, tree: needed(tree, "tree")?, commit: needed(commit, "commit")?, branch, suite: needed(suite, "suite")?,
+        os, arch, language, rerun: needed(rerun, "rerun")?, completion: needed(completion, "completion")?,
+        names, titles, outcomes, milliseconds,
+    }
+}
+
+priv fn read_environment(object: std.json.Cursor) -> (str, str, str) fails { InvalidRequest, std.json.Bad, std.Malformed } {
+    let os: Option<str> = .None
+    let arch: Option<str> = .None
+    let language: Option<str> = .None
+    let rest = object
+    while rest.next_field()? is .Some(field) {
+        match std.bytes.to_str(field.key_raw)? {
+            "os" => set_field(mut os, "os", read_text(field.value)?)?,
+            "arch" => set_field(mut arch, "arch", read_text(field.value)?)?,
+            "language" => set_field(mut language, "language", read_text(field.value)?)?,
+            name => fail InvalidRequest { message: "unknown field $name in environment" },
+        }
+    }
+    (needed(os, "os")?, needed(arch, "arch")?, needed(language, "language")?)
+}
+
+priv fn read_result(
+    object: std.json.Cursor,
+    mut names: Vec<Option<str>>, mut titles: Vec<Option<str>>, mut outcomes: Vec<Option<str>>, mut milliseconds: Vec<i64>,
+) fails { InvalidRequest, std.json.Bad, std.Malformed } {
+    let name: Option<str> = .None
+    let title: Option<str> = .None
+    let outcome: Option<str> = .None
+    let time: Option<i64> = .None
+    let rest = object
+    while rest.next_field()? is .Some(field) {
+        match std.bytes.to_str(field.key_raw)? {
+            "name" => set_field(mut name, "name", read_text(field.value)?)?,
+            "title" => set_field(mut title, "title", read_text(field.value)?)?,
+            "outcome" => set_field(mut outcome, "outcome", read_text(field.value)?)?,
+            "milliseconds" => set_field(mut time, "milliseconds", field.value.as_i64()?)?,
+            other => fail InvalidRequest { message: "unknown field $other in a result" },
+        }
+    }
+    milliseconds.push(needed(time, "milliseconds")?)
+    names.push(.Some(needed(name, "name")?))
+    outcomes.push(.Some(needed(outcome, "outcome")?))
+    titles.push(title)
+}
+
+/// Blood reads half a surrogate pair, such as `\ud83d` alone, as some other character. Then two
+/// names could become one, so it is refused here.
+priv fn read_text(value: std.json.Cursor) -> str fails { InvalidRequest, std.json.Bad } {
+    let text = value.as_str()?
+    let raw = value.as_str_raw()?
+    let at: u64 = 0
+    let after_first_half = false
+    while at < raw.len() {
+        let unit: u32 = 0
+        if raw[at] != '\\' {
+            at += 1
+        } else if raw[at + 1] != 'u' {
+            at += 2
+        } else {
+            for i in at + 2..at + 6 {
+                let digit = if raw[i] <= '9' { raw[i] - '0' } else { (raw[i] | 0x20) - 'a' + 10 }
+                unit = unit * 16 + digit.to_u32()
+            }
+            at += 6
+        }
+        let second_half = unit >= 0xdc00 && unit < 0xe000
+        if second_half != after_first_half { fail InvalidRequest { message: "a text has half a surrogate pair" } }
+        after_first_half = unit >= 0xd800 && unit < 0xdc00
+    }
+    if after_first_half { fail InvalidRequest { message: "a text has half a surrogate pair" } }
+    text
+}
+
+priv fn set_field<T>(mut slot: Option<T>, field: str, move value: T) fails { InvalidRequest } {
+    if slot.is_some() { fail InvalidRequest { message: "$field is given twice" } }
+    slot = .Some(value)
+}
+
+priv fn needed<T>(move value: Option<T>, field: str) -> T fails { InvalidRequest } {
+    match move value { .Some(found) => found, .None => fail InvalidRequest { message: "$field is missing" } }
+}
