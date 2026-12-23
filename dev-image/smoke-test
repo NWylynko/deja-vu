@@ -53,6 +53,7 @@ visit("");
 if (found.length) throw new Error(`private keys in the image: ${found.join(", ")}`);
 const blood = readdirSync("/opt/deja-vu").find((name) => /^blood-\d/.test(name));
 for (const path of ["/usr/local/go/LICENSE", "/usr/share/doc/gitleaks/LICENSE", `/opt/deja-vu/${blood}/LICENSE`, `/opt/deja-vu/${blood}/THIRD-PARTY-NOTICES.md`,
+  "/usr/share/doc/cargo-nextest/LICENSE-MIT",
   "/usr/share/doc/clang-16/copyright", "/usr/share/doc/libssl-dev/copyright", "/usr/share/doc/postgresql-18/copyright"]) readFileSync(path);
 JS
 }
