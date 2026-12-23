@@ -99,7 +99,7 @@ The service and CLI are one Go program. The "SDKs" are the small reporter files 
 **Recommendation: `go test` in clubhouse-cli, not ADM.**
 
 - **clubhouse-cli** needs one framework, and tests are most of the wait: 320 of 391 s in a recent pull request. With every test skipped and nothing cached, compiling still took 65 s in my workspace; `dejavu check` avoids that when everything passed.
-- **ADM** would save about 10 minutes of runner time, but its pull requests take 46 to 48 minutes because of the 35-minute `cluster` job. The wait would drop by only 2 to 8 minutes.
+- **ADM** would save about 10 minutes of runner time, but its pull requests take 46 to 48 minutes because of the 35-minute `cluster` job. The wait would drop by only 2 to 8 minutes. Its Node tests skip well: a group of 49 went from 15 s to 0.6 s, with one failing in my copy and running both times.
 
 The slice is saving and looking up results, both logins, `dejavu run` for Go and the GitHub action. It works if a pull request whose code already passed finishes in under two and a half minutes. ADM's Node tests come next, then Rust, Vitest and Playwright.
 
