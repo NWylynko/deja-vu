@@ -45,7 +45,7 @@ priv fn unavailable(reason: str) -> http.Response needs { std.sys.Stdio } {
 }
 
 priv fn answer(mut s: ServiceState, req: http.Request) -> http.Response
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, LibCrypto }
     fails { Refused, InvalidRequest, Unavailable, pg.Error }
 {
     let .Some(token) = req.bearer() else { fail Refused { reason: "no bearer token" } }
