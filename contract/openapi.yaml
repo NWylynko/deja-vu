@@ -1,0 +1,495 @@
+openapi: 3.1.0
+
+info:
+  title: Déjà vu
+  version: "1"
+  license:
+    name: MIT
+    identifier: MIT
+  description: |
+    Déjà vu remembers which tests passed or failed on which code, so they don't run again.
+    This document is the contract between the service and the `dejavu` command.
+    `docs/design.md` explains why it is this way.
+
+    The rules are in `x-service-rules` and `x-other-rules` below. Every service rule has at
+    least one test case in `contract/cases`. `x-other-rules` are the ones requests to a running
+    service can't show, each with the reason. When in doubt, a test runs.
+
+servers:
+  - url: https://dejavu.wylynko.dev
+
+x-service-rules:
+  # Access
+  login-required: >-
+    Every call except `GET /healthz` needs `Authorization: Bearer <token>`. Without a valid login
+    the answer is always 401 `unauthorized`, whatever the reason. The login is checked before
+    anything else in the request.
+  repository-from-login: >-
+    The login decides the repository, so no request names one. A login reads and writes only its
+    own repository's results. Another repository's token gets that other repository's results,
+    never these.
+  repository-token: >-
+    A repository token starts with `dejavu_`, followed by at least 32 random bytes in lowercase
+    hexadecimal. The service stores only its hash. An unknown or revoked token is refused.
+  github-token: >-
+    Any other bearer token must be a GitHub Actions OIDC token. It must be signed with RS256 by a
+    key the issuer publishes; `iss` must be `https://token.actions.githubusercontent.com`; `aud`
+    must be `https://dejavu.wylynko.dev`; and the time must be before `exp` and not before `nbf`,
+    allowing 60 seconds for clocks that differ.
+  github-repository: >-
+    The `repository_id` claim must be the GitHub ID of a repository on the service's list. IDs are
+    compared, never names, because a name can pass to someone else.
+  github-event: >-
+    A GitHub token whose `event_name` is `pull_request_target` is refused, because such a workflow
+    can run a stranger's code with the repository's own login.
+  failed-login-limit: >-
+    After 100 failed logins from one address within 60 seconds, every request from it that needs a
+    login gets 429 `too_many_failed_logins`, until fewer than 100 fall within the last 60 seconds.
+    A 429 doesn't count as a failed login.
+
+  # The same code and environment
+  same-code: >-
+    Results count only for the same repository, Git tree, suite, operating system, processor type
+    and language version. The commit and the branch are recorded but not compared, so two commits
+    with the same tree share results.
+  operating-system: >-
+    `os` is `linux`, `macos` or `windows`. It is never the distribution or its version. Any other
+    system is refused, so its tests always run.
+  processor-type: >-
+    `arch` is `x64` (also called amd64 or x86_64) or `arm64` (also called aarch64): the type the
+    tests run as. Any other is refused, so its tests always run.
+  language-version: >-
+    `language` is the language's name in lowercase, `@`, and the full version its own tools report,
+    without a leading `v` or `go`: `go@1.27.5`, `node@24.18.0`, `rust@1.100.1`. It is compared
+    character by character, so `go@1.27` and `go@1.27.0` differ.
+
+  # Tests and outcomes
+  test-name: >-
+    A test is known by its suite and `name`, compared character by character. `title` is only for
+    people to read. A run that lists a name twice is refused.
+  whole-command: >-
+    A whole command can be recorded as one test. It has the same shape as any other result.
+  outcomes: >-
+    The only outcomes are `passed` and `failed`. A test that was skipped, is marked to-do, or passed
+    only after a retry has no result, so it runs next time. Any other outcome is refused.
+  interrupted-run: >-
+    A run that was stopped is saved as `interrupted`, with its passes only. One that lists a failure
+    is refused.
+  complete-suite: >-
+    A lookup says `complete: true` once a `complete` run is saved for the same code, and there is at
+    least one result. Until then, tests may exist that the service hasn't heard of.
+  failure-stands: >-
+    When the same test has both a pass and a failure, the failure counts, whichever was saved first.
+  rerun-replaces: >-
+    A run made again on purpose has `rerun: true`. Each of its results replaces every earlier result
+    of that test. Tests it doesn't list keep theirs. Later results are then compared with it as
+    usual, so a later failure still counts.
+
+  # Saving and looking up
+  same-run-twice: >-
+    The command picks each run's `id`. Sending the same run again changes nothing and gets the same
+    answer, with the original time. The same `id` with different content gets 409 `run_id_conflict`.
+    IDs belong to one repository, so two repositories can use the same one.
+  runs-at-once: >-
+    A run is saved whole or not at all. Runs saved at the same moment give the same result as if they
+    had been saved one after the other.
+  recorded-at: >-
+    Times come from the service's clock. `recordedAt` is when the run was saved, and `now` is when
+    the lookup was answered, so a result's age is the difference. When several passes or several
+    failures could be shown, the latest one is.
+  size-limit: >-
+    A body can be at most 5 MiB (5,242,880 bytes). A larger one gets 413 `too_large`, and nothing is
+    saved.
+  strict-requests: >-
+    A request with a field or query parameter this document doesn't define is refused with 400
+    `invalid_request`. A newer command may rely on a field that an older service would overlook.
+  branch-deleted: >-
+    Marking a branch as deleted always gets 204, also when it is unknown or already marked. Its
+    results still count straight afterwards.
+  health: >-
+    `GET /healthz` needs no login and answers 200 when the service can reach its database.
+
+x-other-rules:
+  cleanup:
+    rule: >-
+      A run is due for removal one day after its branch is marked as deleted, or 30 days after it was
+      saved. Marking a branch again doesn't restart the day, and runs saved on it afterwards aren't
+      marked. When a run is removed, every run for the same code, suite and environment goes with it.
+      Otherwise a failure could disappear and leave behind the pass it overruled.
+    no-case-because: It takes a day.
+  service-errors:
+    rule: >-
+      `GET /healthz` answers 503 `unavailable` when the service can't reach its database. Any call can
+      answer 500 `internal_error` or 503 `unavailable`, and then nothing was saved.
+    no-case-because: A request can't break the database.
+  what-is-recorded:
+    rule: >-
+      With uncommitted or untracked files, or without a known language version, the command saves
+      nothing and runs every test. It leaves out tests that share a name, or whose name is over the
+      limit.
+    no-case-because: Only the command can see this.
+  one-command-per-suite:
+    rule: >-
+      A suite stands for one test command with fixed flags. Commands that differ, such as with and
+      without a race detector, need different suites.
+    no-case-because: The service never sees the command line.
+  complete-means-everything:
+    rule: >-
+      The command sends `complete` only if it reached the end, every failure is a named test, and every
+      test in the suite either has a result in this run or was left out because the service had a pass
+      for it. Otherwise it sends `incomplete`, or `interrupted` if it was stopped.
+    no-case-because: Only the command can see this.
+  using-results:
+    rule: >-
+      The command leaves out a test only if its outcome is `passed`, and treats an outcome it doesn't
+      know as no result. A job may end without running anything only if `complete` is true and every
+      outcome is `passed`. A project may refuse passes older than it likes; the command applies that.
+    no-case-because: Only the command can see this.
+  no-answer:
+    rule: >-
+      The command waits five seconds for a lookup and ten for a save, and doesn't retry. After any error
+      or answer it can't read, every test runs. Failing to save is a warning.
+    no-case-because: Only the command can see this.
+  changing-the-api:
+    rule: >-
+      Within `/v1`, the service may add optional request fields and new response fields, and the command
+      ignores response fields it doesn't know. Anything else is a new `/v2`, and `/v1` stays while a
+      command in use needs it. The service is released before a command that sends something new.
+    no-case-because: It is about future versions.
+
+security:
+  - bearer: []
+
+paths:
+  /v1/runs:
+    post:
+      operationId: saveRun
+      summary: Save a run and its results
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Run" }
+      responses:
+        "201":
+          description: The run is saved, now or by an earlier identical request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SavedRun" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/RunIdConflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/TooManyFailedLogins" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/results:
+    get:
+      operationId: lookUpResults
+      summary: Look up the passes and failures for a tree, suite and environment
+      description: >-
+        Lists each test once, in no particular order, with the outcome that counts. Code the service
+        doesn't know gets an empty list.
+      parameters:
+        - { name: tree, in: query, required: true, schema: { $ref: "#/components/schemas/GitId" } }
+        - { name: suite, in: query, required: true, schema: { $ref: "#/components/schemas/Suite" } }
+        - { name: os, in: query, required: true, schema: { $ref: "#/components/schemas/Os" } }
+        - { name: arch, in: query, required: true, schema: { $ref: "#/components/schemas/Arch" } }
+        - { name: language, in: query, required: true, schema: { $ref: "#/components/schemas/Language" } }
+      responses:
+        "200":
+          description: The results that count.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Results" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyFailedLogins" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/branches/{name}:
+    delete:
+      operationId: markBranchDeleted
+      summary: Mark a branch as deleted
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The branch name, percent-encoded, so that `/` is sent as `%2F`.
+          schema: { $ref: "#/components/schemas/Branch" }
+      responses:
+        "204": { description: "The branch is marked, or has no runs." }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyFailedLogins" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /healthz:
+    get:
+      operationId: health
+      summary: Say whether the service is up
+      security: []
+      responses:
+        "200":
+          description: The service is up.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: A repository token or a GitHub Actions OIDC token.
+
+  schemas:
+    Run:
+      type: object
+      additionalProperties: false
+      required: [id, tree, commit, suite, environment, rerun, completion, results]
+      properties:
+        id:
+          description: A random UUID in lowercase, picked by the command for each run.
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        tree: { $ref: "#/components/schemas/GitId" }
+        commit: { $ref: "#/components/schemas/GitId" }
+        branch:
+          description: Left out when there is none, as for a tag. The run then goes after 30 days.
+          $ref: "#/components/schemas/Branch"
+        suite: { $ref: "#/components/schemas/Suite" }
+        environment: { $ref: "#/components/schemas/Environment" }
+        rerun:
+          description: >-
+            Whether these tests ran again on purpose: a GitHub run attempt above 1, `--rerun` or
+            `--no-skip`.
+          type: boolean
+        completion:
+          description: >-
+            `complete`: every test in the suite has a result, here or already in the service.
+            `incomplete`: the run ended, but some tests have no result, such as skipped ones.
+            `interrupted`: the run was stopped.
+          type: string
+          enum: [complete, incomplete, interrupted]
+        results:
+          description: Only the tests that ran and passed or failed. Can be empty.
+          type: array
+          items: { $ref: "#/components/schemas/TestResult" }
+      if:
+        required: [completion]
+        properties:
+          completion: { const: interrupted }
+      then:
+        properties:
+          results:
+            items:
+              properties:
+                outcome: { const: passed }
+
+    TestResult:
+      type: object
+      additionalProperties: false
+      required: [name, outcome, milliseconds]
+      properties:
+        name: { $ref: "#/components/schemas/TestName" }
+        title: { $ref: "#/components/schemas/TestTitle" }
+        outcome: { $ref: "#/components/schemas/Outcome" }
+        milliseconds:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+
+    SavedRun:
+      type: object
+      required: [id, recordedAt]
+      properties:
+        id: { type: string }
+        recordedAt: { $ref: "#/components/schemas/Time" }
+
+    Results:
+      type: object
+      required: [complete, now, results]
+      properties:
+        complete: { type: boolean }
+        now: { $ref: "#/components/schemas/Time" }
+        results:
+          type: array
+          items: { $ref: "#/components/schemas/CountedResult" }
+
+    CountedResult:
+      type: object
+      required: [name, outcome, recordedAt, runId, commit]
+      properties:
+        name: { $ref: "#/components/schemas/TestName" }
+        title: { $ref: "#/components/schemas/TestTitle" }
+        outcome: { $ref: "#/components/schemas/Outcome" }
+        recordedAt: { $ref: "#/components/schemas/Time" }
+        runId:
+          description: The run this result came from.
+          type: string
+        commit: { $ref: "#/components/schemas/GitId" }
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, const: ok }
+
+    Environment:
+      type: object
+      additionalProperties: false
+      required: [os, arch, language]
+      properties:
+        os: { $ref: "#/components/schemas/Os" }
+        arch: { $ref: "#/components/schemas/Arch" }
+        language: { $ref: "#/components/schemas/Language" }
+
+    GitId:
+      description: A full Git object ID in lowercase, SHA-1 or SHA-256.
+      type: string
+      pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
+
+    Branch:
+      description: The branch name without `refs/heads/`.
+      type: string
+      maxLength: 255
+      pattern: "^[^\\u0000-\\u0020\\u007f]+$"
+
+    Suite:
+      description: The project's label for one test command, such as `unit`.
+      type: string
+      pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+
+    Os:
+      type: string
+      enum: [linux, macos, windows]
+
+    Arch:
+      type: string
+      enum: [x64, arm64]
+
+    Language:
+      description: >-
+        The language the suite's tests are written in, and its version. If the version alone doesn't
+        identify a build, as with nightly ones, add its date or commit after a dot.
+      type: string
+      maxLength: 100
+      pattern: "^[a-z][a-z0-9+#-]*@[0-9][0-9A-Za-z.+-]*$"
+
+    TestName:
+      description: |
+        The framework's own name for the test. Files are relative to the repository, with `/`.
+
+        | Framework | `name` |
+        | --- | --- |
+        | `go test` | Package, a space, top-level test: `example.com/shop/cart TestAdd` |
+        | cargo-nextest | Test binary's ID, a space, test path: `shop::cart adds::one_item` |
+        | `node --test` | File, line and column, then a counter in a loop: `test/cart.test.js:12:3:(1)` |
+        | Vitest, Playwright | Project if it has one, file and each part of the title, joined by ` > `: `chromium > tests/cart.spec.ts > cart > adds one item` |
+        | A whole command | Its arguments as a JSON array without spaces between them: `["make","lint"]` |
+      type: string
+      minLength: 1
+      maxLength: 1000
+      pattern: "^[^\\u0000]+$"
+
+    TestTitle:
+      description: A readable name, for when `name` isn't one.
+      type: string
+      minLength: 1
+      maxLength: 1000
+      pattern: "^[^\\u0000]+$"
+
+    Outcome:
+      type: string
+      enum: [passed, failed]
+
+    Time:
+      description: RFC 3339, in UTC with milliseconds, such as `2026-01-31T09:30:00.000Z`.
+      type: string
+      format: date-time
+      pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+
+    InvalidRequest:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: invalid_request }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
+    Unauthorized:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: unauthorized }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
+    RunIdConflict:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: run_id_conflict }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
+    TooLarge:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: too_large }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
+    TooManyFailedLogins:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: too_many_failed_logins }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
+    InternalError:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: internal_error }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
+    Unavailable:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: unavailable }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
+    ErrorMessage:
+      description: For people to read. Its wording can change; programs use `code`.
+      type: string
+      minLength: 1
+
+  responses:
+    InvalidRequest:
+      description: The request breaks this contract. Nothing was saved.
+      content: { application/json: { schema: { $ref: "#/components/schemas/InvalidRequest" } } }
+    Unauthorized:
+      description: No valid login.
+      headers:
+        WWW-Authenticate: { required: true, schema: { type: string, const: Bearer } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Unauthorized" } } }
+    RunIdConflict:
+      description: Another run in this repository has this ID. Nothing was saved.
+      content: { application/json: { schema: { $ref: "#/components/schemas/RunIdConflict" } } }
+    TooLarge:
+      description: The body is over 5 MiB. Nothing was saved.
+      content: { application/json: { schema: { $ref: "#/components/schemas/TooLarge" } } }
+    TooManyFailedLogins:
+      description: Too many failed logins from this address.
+      content: { application/json: { schema: { $ref: "#/components/schemas/TooManyFailedLogins" } } }
+    InternalError:
+      description: The service failed. Nothing was saved.
+      content: { application/json: { schema: { $ref: "#/components/schemas/InternalError" } } }
+    Unavailable:
+      description: The service can't reach its database. Nothing was saved.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Unavailable" } } }
