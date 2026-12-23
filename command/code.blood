@@ -1,0 +1,51 @@
+/// The code in front of us, as Git sees it.
+namespace dejavu
+
+@derive(Eq)
+pub struct Code { tree: str, commit: str }
+
+/// Fails if any file isn't exactly as committed, except the ones Git ignores.
+pub fn committed_code() -> Code needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let changes = output_of([
+        "git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
+    ])?.lines()
+    if changes.len() > 0 {
+        fail Doubt { reason: "there are files that aren't committed (`${changes[0].trim()}`). Commit first, and the results will count" }
+    }
+    // `git status` says nothing about files it was told to assume unchanged (lowercase) or to leave out (S).
+    for line in output_of(["git", "ls-files", "-v"])?.lines() {
+        if !line.starts_with("H ") { fail Doubt { reason: "Git was told not to look at `${line[2..]}`, so it may not be as committed" } }
+    }
+    let ids = output_of(["git", "rev-parse", "HEAD^{tree}", "HEAD"])?.lines()
+    if ids.len() != 2 { fail Doubt { reason: "Git doesn't name the commit" } }
+    Code { tree: ids[0].clone(), commit: ids[1].clone() }
+}
+
+/// The folder we are in, from the top of the repository.
+pub fn current_folder() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let prefix = output_of(["git", "rev-parse", "--show-prefix"])?.trim()
+    if prefix.ends_with("/") { prefix[..prefix.len() - 1].clone() } else { prefix }
+}
+
+/// GitHub checks out a commit without its branch, but names the branch.
+pub fn current_branch() -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let branch = if in_github() {
+        let of_pull_request = std.sys.Env.var("GITHUB_HEAD_REF") ?? ""
+        let pushed = std.sys.Env.var("GITHUB_REF") ?? ""
+        if of_pull_request.len() > 0 { of_pull_request } else if pushed.starts_with("refs/heads/") { pushed[11..].clone() } else { "" }
+    } else {
+        // Fails without a branch.
+        output_of(["git", "symbolic-ref", "--quiet", "--short", "HEAD"]) catch { Doubt { .. } => "" }
+    }
+    branch = branch.trim()
+    if branch.len() == 0 || branch.len() > 255 { return .None }
+    .Some(branch)
+}
+
+pub fn in_github() -> bool needs { std.sys.Env } { (std.sys.Env.var("GITHUB_ACTIONS") ?? "") == "true" }
+
+/// "Re-run jobs" on GitHub means the same as `--rerun`.
+pub fn is_new_attempt() -> bool needs { std.sys.Env } {
+    let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? "1"
+    in_github() && attempt != "1" && attempt.len() > 0
+}

@@ -1,0 +1,143 @@
+/// `dejavu run --suite unit -- go test ./...`: runs the tests that haven't passed on this code.
+namespace dejavu
+
+pub struct RunOptions { suite: str = "", rerun: bool = false, no_skip: bool = false, argv: Vec<str> = [] }
+
+/// A run whose results can be used and recorded.
+priv struct Job {
+    service: Service,
+    at: SameCode,
+    framework: Framework,
+    /// It is the suite's own command, not a part of it.
+    whole_suite: bool,
+}
+
+pub fn run(options: RunOptions) -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { std.sys.IoError }
+{
+    let job = prepare(options) catch {
+        Doubt { reason } => {
+            say("$reason.")
+            say("Every test runs, and nothing is recorded.")
+            return run_plainly(options.argv)?
+        },
+    }
+    let answer = job.service.look_up(job.at) catch {
+        NoAnswer { reason } => {
+            say("no answer from ${job.service.url}, so every test runs: $reason")
+            Answer {}
+        },
+    }
+    let again = options.rerun || options.no_skip || is_new_attempt()
+    if !again {
+        let failures = answer.failures().filter { known => job.whole_suite || job.framework.runs(known.name) }
+        if failures.len() > 0 {
+            say_failures(failures)
+            say("The same code would fail again, so nothing was run. If the code isn't to blame, use `dejavu run --rerun`, or \"Re-run jobs\" on GitHub.")
+            return finish(Verdict { exit: 1, ran: 0, skipped: 0 })?
+        }
+    }
+    if job.whole_suite && !options.no_skip && answer.everything_passed() {
+        say("all ${answer.tests.len()} tests of suite `${job.at.suite}` have passed on this code, so nothing runs")
+        return finish(Verdict { exit: 0, ran: 0, skipped: answer.tests.len() })?
+    }
+    let passes: Vec<str> = if options.no_skip { [] } else { answer.passes() }
+    let plan = job.framework.plan(passes, again)
+    if plan.left_out > 0 { say("leaving out ${plan.left_out} tests that passed on this code") }
+
+    let report = RunReport {}
+    let exit: u8 = 0
+    let last = std.sys.Exit.Code { code: 0 }
+    let started = std.sys.Clock.now()
+    for argv in plan.commands {
+        last = run_tests(argv, job.framework, mut report, job.framework.reads_output())?
+        exit = std.num.max(exit, status_of(last))
+        if was_stopped(last)? { break }
+    }
+    let took = (std.sys.Clock.now() - started) / 1_000_000
+    if plan.commands.len() > 0 {
+        let left = job.framework.finish(last, took, mut report)
+        std.sys.Stdio.write_out(left)?
+    }
+    if exit == 0 && report.broke { exit = 1 }
+    save(job, report, last, again)?
+    finish(Verdict { exit, ran: report.ran, skipped: plan.left_out })?
+}
+
+priv fn finish(v: Verdict) -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    write_report("verdict", v.line())?
+    v.exit
+}
+
+/// Fails if anything about this run is in doubt.
+priv fn prepare(options: RunOptions) -> Job needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let service = Service.from_environment()?
+    let suite = find_suite(read_suites()?, options.suite)?
+    let folder = current_folder()?
+    if folder != suite.folder { fail Doubt { reason: "suite `${suite.name}` runs in `/${suite.folder}`, not in `/$folder`" } }
+    let framework = Framework.parse(options.argv)?
+    let whole_suite = options.argv == suite.command
+    if !whole_suite && !framework.is_part_of(Framework.parse(suite.command)?) {
+        fail Doubt { reason: "this isn't the command that dejavu.json has for suite `${suite.name}`, which is `${std.text.join(suite.command, " ")}`" }
+    }
+    let environment = framework.environment(suite.language.split("@")[0])?
+    if environment.language != suite.language {
+        fail Doubt { reason: "dejavu.json expects ${suite.language} for suite `${suite.name}`, but this is ${environment.language}" }
+    }
+    let code = committed_code()?
+    let ready = framework.prepared()?
+    Job { service, at: SameCode { code, suite: suite.name.clone(), environment }, framework: ready, whole_suite }
+}
+
+/// Exactly the command as typed. Its result counts as one test.
+priv fn run_plainly(argv: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let framework = Framework.Whole { command: WholeCommand { argv: argv.clone() } }
+    let report = RunReport {}
+    let exit = run_tests(argv, framework, mut report, false)?
+    finish(Verdict { exit: status_of(exit), ran: 1, skipped: 0 })?
+}
+
+/// Whether the tests were stopped from outside, rather than ending.
+priv fn was_stopped(exit: std.sys.Exit) -> bool needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !(exit is .Code { .. }) { return true }
+    // `scripts/dejavu` leaves this before it stops the tests.
+    let .Some(folder) = std.sys.Env.var("DEJAVU_REPORT_DIR") else { return false }
+    std.sys.Fs.exists("$folder/interrupted")?
+}
+
+/// Saves what is certain. Failing to save never changes the result.
+priv fn save(job: Job, report: RunReport, last: std.sys.Exit, rerun: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError }
+{
+    let changed = try {
+        if committed_code()? == job.at.code { "" } else { "another commit is checked out now" }
+    } catch {
+        Doubt { reason } => reason.clone(),
+    }
+    if changed.len() > 0 {
+        say("nothing is recorded, because the code changed while the tests ran: $changed.")
+        return
+    }
+    let branch = current_branch()
+    let results = report.results.filter { result => result.name.len() <= 1000 }
+    let completion = "incomplete"
+    if was_stopped(last)? {
+        completion = "interrupted"
+        // Stopping a run can cause failures.
+        results = results.filter { result => result.outcome == .Passed }
+    } else if job.whole_suite && report.gaps.len() == 0 && results.len() == report.results.len() {
+        completion = "complete"
+    }
+    if results.len() == 0 && completion != "complete" { return }
+    let count = results.len()
+    job.service.save(FinishedRun { at: job.at.clone(), branch, rerun, completion: completion.clone(), results }) catch {
+        NoAnswer { reason } => {
+            say("could not save the results: $reason")
+            return
+        },
+    }
+    say("saved $count results for suite `${job.at.suite}`")
+    if completion == "incomplete" && job.whole_suite && report.gaps.len() > 0 {
+        say("the suite isn't complete: ${report.gaps[0]}${if report.gaps.len() > 1 { ", and ${report.gaps.len() - 1} more" } else { "" }}")
+    }
+}

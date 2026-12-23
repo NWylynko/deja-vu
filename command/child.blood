@@ -1,25 +1,41 @@
 /// Running other programs.
 namespace dejavu
 
-pub struct CantRun { reason: str }
+/// Why nothing recorded can be used, and nothing recorded. The tests then run plainly.
+pub struct Doubt { reason: str }
 
-/// The output of a command that must succeed.
-pub fn output_of(argv: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { CantRun, std.sys.IoError } {
+/// The output of a program that must succeed.
+pub fn output_of(argv: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let done = capture(argv) catch {
+        std.sys.IoError { .. } => fail Doubt { reason: "could not run ${argv[0]}" },
+    }
+    if !(done.status is .Code { code: 0 }) {
+        let shown: Vec<str> = []
+        for i in 0..std.num.min(argv.len(), 4) { shown.push(argv[i].clone()) }
+        fail Doubt { reason: "`${std.text.join(shown, " ")}` failed: ${done.stderr.trim()}" }
+    }
+    done.stdout
+}
+
+priv fn capture(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = std.sys.argv_command(argv)
-    cmd.env = .Some(our_environment_without_secrets())
+    cmd.env = .Some(environment_for_tests())
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
     })?
-    match (try report_child(child)) {
-        .Ok(()) => {},
-        .Err(e) => {
-            std.sys.IoChild.abort(move child)
-            fail e
-        },
+    // Git is quick, and still needed to save the passes of a run that is being stopped.
+    if argv[0] != "git" {
+        match (try report_child(child)) {
+            .Ok(()) => {},
+            .Err(e) => {
+                std.sys.IoChild.abort(move child)
+                fail e
+            },
+        }
     }
     let done = std.sys.IoChild.close(move child)?
-    if !(done.status is .Code { code: 0 }) { fail CantRun { reason: "${argv[0]} ${argv[1]}: ${done.stderr.trim()}" } }
-    done.stdout.trim()
+    write_report("child", "")?
+    done
 }
 
 /// Tells `scripts/dejavu` that we are waiting for this process, not hanging.
@@ -27,11 +43,67 @@ pub fn report_child(child: std.sys.IoChild) needs { std.sys.Env, std.sys.Fs } fa
     write_report("child", "${child.pid()}\n")?
 }
 
-/// Our environment without `DEJAVU_*`, so no test can read the token or write our verdict.
-pub fn our_environment_without_secrets() -> Vec<str> needs { std.sys.Env } {
+/// Our environment without what could log in to the service or write our verdict. Tests never see it.
+pub fn environment_for_tests() -> Vec<str> needs { std.sys.Env } {
     let kept: Vec<str> = []
     for pair in std.sys.Env.vars() {
-        if !pair.0.starts_with("DEJAVU_") { kept.push("${pair.0}=${pair.1}") }
+        if !pair.0.starts_with("DEJAVU_") && !pair.0.starts_with("ACTIONS_ID_TOKEN_") { kept.push("${pair.0}=${pair.1}") }
     }
     kept
+}
+
+/// Runs a test command. With `read`, the framework reads its output and decides what to show.
+pub fn run_tests(argv: Vec<str>, framework: Framework, mut report: RunReport, read: bool) -> std.sys.Exit
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let cmd = std.sys.argv_command(argv)
+    cmd.env = .Some(environment_for_tests())
+    let stdout: std.sys.Stream = if read { .Capture } else { .Inherit }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })?
+    match (try follow(mut child, framework, mut report, read)) {
+        .Ok(()) => {},
+        .Err(e) => {
+            std.sys.IoChild.abort(move child)
+            fail e
+        },
+    }
+    let exit = std.sys.IoChild.wait(move child)?
+    write_report("child", "")?
+    exit
+}
+
+priv fn follow(mut child: std.sys.IoChild, framework: Framework, mut report: RunReport, read: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
+    report_child(child)?
+    if !read { return }
+    let unread = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut unread)? > 0 {
+        let start: u64 = 0
+        let end = line_end(unread, start)
+        while end < unread.len() {
+            let line = std.sys.decode_utf8_lossy(unread.view_of()[start..end].to_vec())
+            let shown = framework.read_line(line, mut report)
+            std.sys.Stdio.write_out(shown)?
+            start = end + 1
+            end = line_end(unread, start)
+        }
+        let rest = unread.view_of()[start..].to_vec()
+        unread.clear()
+        unread.push_bytes(rest)
+    }
+}
+
+priv fn line_end(text: std.bytes.Bytes, from: u64) -> u64 { std.bytes.find(text, from, text.len(), b"\n") }
+
+/// The exit status a shell would give.
+pub fn status_of(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        // Never a pass.
+        .Unknown => 1,
+    }
 }

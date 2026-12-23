@@ -1,137 +1,72 @@
-/// `dejavu run --suite unit -- go test ./...`: runs the tests that haven't passed on this code.
+/// The `dejavu` command. `docs/design.md` has the reasons, `framework.blood` how frameworks plug in.
 namespace dejavu
+
+/// The release this is. The release workflow compares it with the tag.
+priv const VERSION: str = "0.1.0"
 
 /// Exit status when this command can't do its job. It never means anything about the tests.
 priv const BROKEN: u8 = 70
 
-pub fn main() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv const USAGE: str = """
+usage:
+  dejavu run --suite NAME [--rerun | --no-skip] -- COMMAND
+  dejavu check --suites NAME,NAME
+  dejavu status [--suites NAME,NAME]
+  dejavu version
+"""
+
+priv struct Usage {}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     try {
-        run(std.os.args())?
+        dispatch(std.os.args())?
     } catch {
-        NotUnderstood { reason } => broken(reason),
-        CantRun { reason } => broken(reason),
-        std.sys.IoError { .. } => broken("reading or writing failed"),
+        Usage { .. } => {
+            std.sys.Stdio.eprintln(USAGE.trim())
+            BROKEN
+        },
+        std.sys.IoError { path, .. } => {
+            say("reading or writing failed: $path")
+            BROKEN
+        },
     }
 }
 
-priv fn broken(reason: str) -> u8 needs { std.sys.Stdio } {
-    say(reason)
-    BROKEN
-}
+pub fn say(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("dejavu: $message") }
 
-priv fn say(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("dejavu: $message") }
-
-priv fn run(args: Vec<str>) -> u8
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { NotUnderstood, CantRun, std.sys.IoError }
+priv fn dispatch(args: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Usage, std.sys.IoError }
 {
-    if args.len() < 5 || args[0] != "run" || args[1] != "--suite" || args[3] != "--" {
-        fail NotUnderstood { reason: "usage: dejavu run --suite NAME -- go test ./..." }
+    if args.len() == 0 { fail Usage {} }
+    let verb = args[0].clone()
+    if verb == "run" { return run(run_options(args)?)? }
+    if verb == "check" && args.len() == 3 && args[1] == "--suites" { return check(args[2].split(","))? }
+    if verb == "status" && args.len() == 1 { return status([])? }
+    if verb == "status" && args.len() == 3 && args[1] == "--suites" { return status(args[2].split(","))? }
+    if verb == "version" && args.len() == 1 {
+        std.sys.Stdio.write_out("$VERSION\n")?
+        return 0
     }
-    let go = GoTest.parse(args.slice(4, args.len()))?
-    let known = what_is_known(args[2])?
-    let passed: Vec<str> = []
-    for found in known {
-        if found.outcome == .Failed {
-            say("${found.name} already failed on this code, in run ${found.run_id} (commit ${found.commit}). Nothing was run.")
-            return finish(Verdict { exit: 1, ran: 0, skipped: 0 })?
+    fail Usage {}
+}
+
+priv fn run_options(args: Vec<str>) -> RunOptions fails { Usage } {
+    let options = RunOptions {}
+    let i: u64 = 1
+    while i < args.len() && args[i] != "--" {
+        if args[i] == "--suite" && i + 1 < args.len() {
+            options.suite = args[i + 1].clone()
+            i += 1
+        } else if args[i] == "--rerun" {
+            options.rerun = true
+        } else if args[i] == "--no-skip" {
+            options.no_skip = true
+        } else {
+            fail Usage {}
         }
-        passed.push(found.name.clone())
+        i += 1
     }
-    let packages = go.packages()?
-    let left_out = can_leave_out(packages, passed)
-    if left_out.len() > 0 { say("leaving out ${left_out.len()} tests that passed on this code") }
-    let report = GoReport {}
-    let exit: u8 = 0
-    for argv in go.commands(packages, left_out) {
-        let code = run_tests(argv, mut report)?
-        if code > exit { exit = code }
-    }
-    if exit == 0 && report.failed > 0 { exit = 1 }
-    finish(Verdict { exit, ran: report.ran, skipped: left_out.len() })?
+    if i + 1 >= args.len() || options.suite.len() == 0 { fail Usage {} }
+    options.argv = args.slice(i + 1, args.len())
+    options
 }
-
-priv fn finish(v: Verdict) -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    write_report("verdict", v.line())?
-    v.exit
-}
-
-/// The recorded results for this code, or none if anything about them is in doubt.
-priv fn what_is_known(suite: str) -> Vec<Known>
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
-{
-    let .Some(token) = std.sys.Env.var("DEJAVU_TOKEN") else {
-        say("no DEJAVU_TOKEN, so every test runs")
-        return []
-    }
-    let service = std.sys.Env.var("DEJAVU_URL") ?? "https://dejavu.wylynko.dev"
-    try {
-        look_up(service, token, this_code(suite)?)?
-    } catch {
-        NoAnswer { reason } => {
-            say("no answer from $service, so every test runs: $reason")
-            []
-        },
-        CantRun { reason } => {
-            say("every test runs: $reason")
-            []
-        },
-        _ => ?,
-    }
-}
-
-/// The Git tree and Go's own idea of the environment. Fails with uncommitted or untracked files.
-priv fn this_code(suite: str) -> SameCode needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { CantRun, std.sys.IoError } {
-    if output_of(["git", "status", "--porcelain"])?.len() > 0 { fail CantRun { reason: "there are uncommitted files" } }
-    let tree = output_of(["git", "rev-parse", "HEAD^{tree}"])?
-    let go = output_of(["go", "env", "GOOS", "GOARCH", "GOVERSION"])?.lines()
-    if go.len() != 3 || !go[2].starts_with("go1.") || go[2].contains(" ") { fail CantRun { reason: "unknown Go version" } }
-    let os = if go[0] == "darwin" { "macos" } else { go[0].clone() }
-    let arch = if go[1] == "amd64" { "x64" } else { go[1].clone() }
-    SameCode { tree, suite: suite.clone(), os, arch, language: "go@${go[2].replace("go1.", "1.")}" }
-}
-
-/// Runs one `go test -json`, showing its results as they come. Returns its exit status.
-priv fn run_tests(argv: Vec<str>, mut report: GoReport) -> u8
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CantRun, std.sys.IoError }
-{
-    let cmd = std.sys.argv_command(argv)
-    cmd.env = .Some(our_environment_without_secrets())
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true,
-    })?
-    match (try follow(mut child, mut report)) {
-        .Ok(()) => {},
-        .Err(e) => {
-            std.sys.IoChild.abort(move child)
-            fail e
-        },
-    }
-    match std.sys.IoChild.wait(move child)? {
-        .Code { code } => code,
-        .Signal { number } => 128 + number,
-        .Unknown => fail CantRun { reason: "lost go test" },
-    }
-}
-
-priv fn follow(mut child: std.sys.IoChild, mut report: GoReport)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
-{
-    report_child(child)?
-    let unread = std.bytes.Bytes.new()
-    while child.read_stdout_some(mut unread)? > 0 {
-        let start: u64 = 0
-        let end = line_end(unread, start)
-        while end < unread.len() {
-            let line = std.sys.decode_utf8_lossy(unread.view_of()[start..end].to_vec())
-            std.sys.Stdio.write_out(report.read_line(line))?
-            start = end + 1
-            end = line_end(unread, start)
-        }
-        let rest = unread.view_of()[start..].to_vec()
-        unread.clear()
-        unread.push_bytes(rest)
-    }
-    std.sys.Stdio.write_out(report.take_unfinished())?
-}
-
-priv fn line_end(text: std.bytes.Bytes, from: u64) -> u64 { std.bytes.find(text, from, text.len(), b"\n") }
