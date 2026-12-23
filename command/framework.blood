@@ -20,7 +20,12 @@ pub enum Outcome { Passed, Failed }
 pub struct TestResult { name: str, outcome: Outcome, milliseconds: u64 }
 
 /// What to run, now that some tests have passed before.
-pub struct Plan { commands: Vec<Vec<str>>, left_out: Vec<str> }
+pub struct Plan {
+    commands: Vec<Vec<str>>,
+    left_out: Vec<str>,
+    /// Where the framework's own files are. `finish` removes it.
+    folder: str = "",
+}
 
 /// What a run did. `gaps` says why tests of the suite may be without a result.
 pub struct RunReport {
@@ -99,7 +104,7 @@ pub fn Framework.runs(framework: Framework, name: str) -> bool {
 }
 
 /// `fresh`: run again even what the framework itself remembers.
-pub fn Framework.plan(framework: Framework, passed: Vec<str>, fresh: bool) -> Plan needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Framework.plan(framework: Framework, passed: Vec<str>, fresh: bool) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
     match framework {
         .Go { go } => go.plan(passed, fresh),
         .Node { node } => node.plan(passed)?,
@@ -122,17 +127,17 @@ pub fn Framework.read_line(framework: Framework, line: str, mut report: RunRepor
 }
 
 /// After the last command. Returns what is left to show.
-pub fn Framework.finish(framework: Framework, exit: std.sys.Exit, milliseconds: u64, left_out: Vec<str>, mut report: RunReport) -> str
+pub fn Framework.finish(framework: Framework, exit: std.sys.Exit, milliseconds: u64, plan: Plan, mut report: RunReport) -> str
     needs { std.sys.Process, std.sys.Env, std.sys.Fs }
 {
     match framework {
         .Go { go } => go.finish(mut report),
-        .Node { node } => {
-            node.finish(mut report)
+        .Node { .. } => {
+            finish_node(exit, plan.folder, mut report)
             ""
         },
         .Rust { rust } => {
-            rust.finish(exit, left_out, mut report)
+            rust.finish(exit, plan, mut report)
             ""
         },
         .Whole { command } => {

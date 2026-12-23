@@ -1,6 +1,6 @@
 // `dejavu run` around `node --test`: what counts as a pass, and what Node may leave out.
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { outcomes, startWorld, until } from "./project.js";
@@ -126,6 +126,32 @@ test("Node: a file that breaks without naming a test records nothing of itself",
     const second = await run(at, { env });
     assert.equal(second.status, 1, what);
     assert.doesNotMatch(second.output, /already failed/);
+  }
+});
+
+test("Node: when Node fails without naming a test, nothing is recorded, so the next run fails too", async () => {
+  // Node writes the rerun file at the very end, which fails if a test put a folder in its place.
+  const at = project({ "cart.test.mjs": `import { mkdirSync, rmSync } from "node:fs";
+test("adds", () => {});
+test("in the way", () => { const file = process.execArgv.find((arg) => arg.startsWith("--test-rerun-failures="))?.split("=")[1]; if (file) { rmSync(file); mkdirSync(file); } });\n` });
+  const { env, repository } = await world.login();
+  await world.record(at, repository, {}, { environment: { os: "linux", arch: process.arch, language }, results: [{ name: "cart.test.mjs:6:1 adds", outcome: "passed", milliseconds: 1 }] });
+  for (let i = 0; i < 2; i++) {
+    const { status, output } = await run(at, { env });
+    assert.notEqual(status, 0, output);
+    assert.match(output, /fail 0/);
+    assert.equal((await world.check(at, { env })).stdout, "run\n");
+  }
+});
+
+test("Node: no temporary files stay behind", async () => {
+  const at = project({ "cart.test.mjs": `test("adds", () => { if (outside) throw new Error("x"); });\n` });
+  const { env: login } = await world.login();
+  const env = { ...login, OUTSIDE: `${at.path}.outside`, TMPDIR: mkdtempSync(join(world.folder, "tmp-")) };
+  writeFileSync(env.OUTSIDE, "");
+  for (const options of [[], [], ["--rerun"], ["--no-skip"]]) {
+    await run(at, { env, options });
+    assert.deepEqual(readdirSync(env.TMPDIR).filter((name) => !name.startsWith("node-")), [], options.join());
   }
 });
 

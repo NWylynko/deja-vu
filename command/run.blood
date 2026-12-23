@@ -17,11 +17,7 @@ pub fn run(options: RunOptions) -> u8
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { std.sys.IoError }
 {
     let job = prepare(options) catch {
-        Doubt { reason } => {
-            say("$reason.")
-            say("Every test runs, and nothing is recorded.")
-            return run_plainly(options.argv)?
-        },
+        Doubt { reason } => return run_in_doubt(reason, options.argv)?,
     }
     let answer = job.service.look_up(job.at, job.max_age_hours) catch {
         NoAnswer { reason } => {
@@ -43,7 +39,7 @@ pub fn run(options: RunOptions) -> u8
         return finish(Verdict { exit: 0, ran: 0, skipped: answer.tests.len() })?
     }
     let passes: Vec<str> = if options.no_skip { [] } else { answer.passes() }
-    let plan = job.framework.plan(passes, again)?
+    let plan = job.framework.plan(passes, again) catch { Doubt { reason } => return run_in_doubt(reason, options.argv)? }
     if plan.left_out.len() > 0 { say("leaving out ${plan.left_out.len()} tests that passed on this code") }
 
     let report = RunReport {}
@@ -57,14 +53,10 @@ pub fn run(options: RunOptions) -> u8
     }
     let took = (std.sys.Clock.now() - started) / 1_000_000
     if plan.commands.len() > 0 {
-        let left = job.framework.finish(last, took, plan.left_out, mut report)
+        let left = job.framework.finish(last, took, plan, mut report)
         std.sys.Stdio.write_out(left)?
     }
-    if report.doubt.len() > 0 && !was_stopped(last)? {
-        say("${report.doubt}.")
-        say("Every test runs again, and nothing is recorded.")
-        return run_plainly(options.argv)?
-    }
+    if report.doubt.len() > 0 && !was_stopped(last)? { return run_in_doubt(report.doubt, options.argv)? }
     if exit == 0 && report.broke { exit = 1 }
     save(job, report, last, again)?
     finish(Verdict { exit, ran: report.ran, skipped: plan.left_out.len() })?
@@ -93,6 +85,12 @@ priv fn prepare(options: RunOptions) -> Job needs { std.sys.Process, std.sys.Env
     let code = committed_code()?
     let ready = framework.prepared()?
     Job { service, at: SameCode { code, suite: suite.name.clone(), environment }, max_age_hours: suite.max_age_hours, framework: ready, whole_suite }
+}
+
+priv fn run_in_doubt(reason: str, argv: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    say("$reason.")
+    say("Every test runs, and nothing is recorded.")
+    run_plainly(argv)?
 }
 
 /// Exactly the command as typed. Its result counts as one test.
