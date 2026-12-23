@@ -1,0 +1,120 @@
+/// The connection to Postgres, where no call waits forever.
+namespace dejavu_service
+
+/// Postgres itself stops a statement after this long.
+priv const STATEMENT_SECONDS: u8 = 5
+/// If Postgres says nothing for this long, the connection is given up.
+priv const SILENCE_SECONDS: u8 = 7
+
+priv const SOL_SOCKET: i32 = 1
+priv const SO_RCVTIMEO: i32 = 20
+priv const SO_SNDTIMEO: i32 = 21
+priv const IPPROTO_TCP: i32 = 6
+priv const TCP_USER_TIMEOUT: i32 = 18
+
+/// Blood's `pg` package limits only the time to connect.
+pub shareable extern service SocketOptions {
+    priv fn set(fd: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt";
+}
+
+pub struct BadSetting { reason: str }
+
+pub fn database_config(url: str) -> pg.Config fails { BadSetting } {
+    let config = pg.Config.from_url(url) catch { _ => fail BadSetting { reason: "DEJAVU_DATABASE_URL is not a Postgres address" } }
+    if !(config.sslmode is .Disable) {
+        fail BadSetting { reason: "DEJAVU_DATABASE_URL needs sslmode=disable, on a private network: Blood's own TLS is unaudited" }
+    }
+    config.connect_timeout_ms = SILENCE_SECONDS.to_u64() * 1000
+    config
+}
+
+pub fn connect_database(config: pg.Config) -> pg.Conn
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, SocketOptions } fails { pg.Error }
+{
+    let db = pg.connect_with_stream(config, pg.TcpTransport.new(move dial(config)?))?
+    let session = try db.simple_query("set statement_timeout = '${STATEMENT_SECONDS}s'; set jit = off")
+    if session is .Err(e) {
+        pg.Conn.close(move db)
+        fail e
+    }
+    db
+}
+
+priv fn dial(config: pg.Config) -> std.os.Fd needs { std.sys.Net, std.sys.Dns, SocketOptions } fails { pg.Error } {
+    let hosts = std.sys.Dns.resolve(config.host) catch { e => fail pg.Error.Io("${config.host}: ${std.text.show(e)}") }
+    let addresses = std.sys.SocketAddr.from_dns(hosts, config.port) catch { _ => fail pg.Error.Io("${config.host} has no usable address") }
+    let wait = std.os.Timespec { sec: SILENCE_SECONDS.to_i64(), nsec: 0 }
+    let last = "${config.host} has no address"
+    for address in addresses {
+        match (try std.sys.Net.connect(address, .Some(wait))) {
+            .Ok(fd) => {
+                limit_silence(fd)
+                return fd
+            },
+            .Err(e) => { last = "$e" },
+        }
+    }
+    fail pg.Error.Io(last)
+}
+
+priv fn limit_silence(fd: std.os.Fd) needs { SocketOptions } {
+    let raw = fd.borrow().raw_fd()
+    // A `struct timeval` on 64-bit Linux: seconds, then microseconds.
+    let seconds: [u8; 16] = [0; 16]
+    seconds[0] = SILENCE_SECONDS
+    // Milliseconds, for data that Postgres doesn't take in.
+    let ms = SILENCE_SECONDS.to_u32() * 1000
+    let milliseconds: [u8; 4] = [(ms % 256).to_u8(), (ms / 256).to_u8(), 0, 0]
+    let failed = SocketOptions.set(raw, SOL_SOCKET, SO_RCVTIMEO, seconds, 16)
+        + SocketOptions.set(raw, SOL_SOCKET, SO_SNDTIMEO, seconds, 16)
+        + SocketOptions.set(raw, IPPROTO_TCP, TCP_USER_TIMEOUT, milliseconds, 4)
+    assert failed == 0
+}
+
+/// A worker's connection. After any error it is given up, because it may be open and still useless.
+pub struct Connection { db: pg.Conn, given_up: bool }
+
+pub fn Connection.close(move c: Connection) needs { std.sys.Net, std.sys.Poll } {
+    let Connection { db, .. } = move c
+    pg.Conn.close(move db)
+}
+
+/// Replaces a connection that was given up, broke, or was closed by Postgres since its last use.
+///
+/// Then makes sure that this Postgres can write, also for a lookup. After a failover, one that can't
+/// may be behind: it could show a pass, and not the failure that overruled it.
+pub fn make_usable(mut c: Connection, config: pg.Config)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, SocketOptions } fails { pg.Error, Unavailable }
+{
+    // Nothing is ever sent to this connection unasked, so this only notices that it is closed.
+    let alive = (try c.db.poll_notification()) is .Ok(_)
+    if c.given_up || !alive || c.db.is_closed() {
+        let fresh = connect_database(config)?
+        pg.Conn.close(move std.mem.replace(mut c.db, move fresh))
+        c.given_up = false
+    }
+    let shown = c.db.simple_query("show transaction_read_only")?
+    if cell(shown[0].rows[0][0]) != "off" {
+        c.given_up = true
+        fail Unavailable { reason: "this Postgres is read-only" }
+    }
+}
+
+/// Whether to blame Postgres being away or busy, rather than this program.
+pub fn is_outage(error: pg.Error) -> bool {
+    match error {
+        .Io(_) | .Closed => true,
+        .Server(e) => {
+            // Lost connections, conflicts, too few resources, stopped by the operator or a time limit.
+            let outages: Vec<str> = ["08", "40", "53", "55", "57", "58"]
+            // 25006: it became read-only a moment ago.
+            outages.contains(e.code[0..2]) || e.code == "25006"
+        },
+        _ => false,
+    }
+}
+
+/// A column as text. Postgres is set to send UTF-8.
+pub fn cell(value: Option<Vec<u8>>) -> str {
+    match value { .Some(bytes) => std.sys.decode_utf8_lossy(bytes), .None => "" }
+}

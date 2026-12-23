@@ -87,12 +87,18 @@ Passes never carry over to different code, so a line number is safe. A test with
 | `repositories` | GitHub ID, name |
 | `tokens` | Repository, hash, last used, revoked |
 | `runs` | Repository, tree, commit, branch, suite, environment, run again on purpose or not, complete or not, time, branch deleted at |
-| `tests` | Repository, suite, name |
-| `results` | Run, test, outcome, milliseconds |
+| `tests` | Repository, suite, name, and the name's hash, because a name can be too long for an index |
+| `results` | Run, test, outcome, title, milliseconds |
 
 **Size:** one row per test: 543 for a full ADM run and 1,041 for clubhouse-cli. A full set for every workflow run last week in ADM, clubhouse-cli and task-tracker would be about 700,000 rows, or 65 MB. Postgres found 1,500 results among a million in 7 ms and saved them in 83 ms.
 
-**Cleanup:** a small GitHub workflow reports each deleted branch. Its rows go a day later, so main's run after the merge can still use them. Everything goes after 30 days, in case a deletion was missed.
+**Cleanup:** a small GitHub workflow reports each deleted branch. Its rows go a day later, so main's run after the merge can still use them. Everything goes after 30 days, in case a deletion was missed. This happens each time a run is saved, so it needs no timer. While nothing is saved, nothing is removed.
+
+**One save at a time per repository.** The service locks the repository's row, so runs saved at once give the same result as one after the other. A save of the largest allowed size, about 97,000 results, takes 5 seconds here.
+
+**Nothing waits forever:** Postgres stops a statement after 5 seconds, and the service gives up a silent connection after 7. The caller then gets 503. If the connection breaks at the very moment a run is committed, the caller gets 503 although the run may be saved. Sending the same run again is safe.
+
+**When another Postgres takes over,** it can be read-only for a moment, and behind. A lookup there could miss a failure, so the service answers 503 to everything until it reaches a Postgres that can write. It checks this on every request, and gives up a connection after any error.
 
 ## 6. Access
 
@@ -100,7 +106,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 - **GitHub Actions** uses the short-lived signed token GitHub gives each job (OIDC). The service checks its signature, expiry and audience, and that the repository's ID is on our list. Any GitHub repository can get a token for our address, so that list is what keeps others out.
 - **Agents' workspaces** use one token per repository, which can read and write only that repository. Nick uses the same kind from the command line. Tokens are created on the server, never over HTTP, and stored as hashes.
-- **A stranger** can reach `/healthz`; everything else answers 401. Request sizes and failed logins are limited. Flooding the service only makes CI run every test.
+- **A stranger** can reach `/healthz`; everything else answers 401. Request sizes and failed logins are limited. Failed logins are counted by the address in a header that the proxy in front sets, so the service must not be reachable without that proxy. They are counted in memory, so there can be only one copy of the service. Flooding the service only makes CI run every test.
 - **Pull requests from forks** normally can't get GitHub's token, so they run everything. Déjà vu must not be used in `pull_request_target` workflows.
 - **A leaked agent token** shows one repository's test names, branches and commits, and could record false results there until revoked. Test output is never stored.
 
@@ -146,8 +152,9 @@ The first slice is saving and looking up results, both logins, `dejavu run` for 
 **Decided: the service and the command are written in Blood 0.0.20.** The reporters some frameworks need stay in each framework's own language. Blood is early pre-alpha: its cryptography and TLS are unaudited, and its ownership checker has known gaps. So the parts that must be right lean on something older:
 
 - **GitHub's login:** OpenSSL's libcrypto, called over FFI, checks the RS256 signature. Only RS256 is accepted, whatever the token says. Blood code reads the token and compares its claims.
+- **GitHub's keys** are read again when a login comes in and they are more than a day old, so a withdrawn key stops working. If that fails, the old ones stay in use.
 - **Outgoing HTTPS:** both programs run `curl`, which checks certificates. The address and the token go to it on standard input, so they never show up in process arguments. Only `https://` addresses are accepted, except on the same machine.
-- **Incoming HTTPS** ends in front of the service, which listens on `127.0.0.1` only.
+- **Incoming HTTPS** ends in front of the service, which listens on `127.0.0.1` unless told otherwise. In the image it listens on every address.
 - **Postgres's password login** is the exception: Blood's `pg` package does it with Blood's own SHA-256. The connection must stay on a private network.
 - **The release is pinned** by version and checksum in `scripts/blood`, and Blood's packages by commit and hash in `package.lock`. Nothing upgrades by itself.
 - **GitHub's logins last a few minutes** and tests can take longer, so the command asks GitHub for a new one before the lookup and again before saving.

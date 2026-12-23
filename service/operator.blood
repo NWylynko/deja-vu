@@ -1,0 +1,65 @@
+/// The commands for the list of repositories and their tokens. None of this goes over HTTP.
+namespace dejavu_service
+
+pub struct BadCommand { reason: str }
+
+pub const USAGE: str = """
+dejavu-service                              run the service
+dejavu-service add-repository ID NAME       add a repository by its GitHub ID, or rename it
+dejavu-service list-repositories
+dejavu-service remove-repository ID         also removes its tokens and results
+dejavu-service create-token ID              prints a new token, once
+dejavu-service list-tokens
+dejavu-service revoke-token TOKEN_ID        TOKEN_ID is the first column of list-tokens
+"""
+
+priv const LIST_TOKENS: str = """
+select tokens.id || '  ' || github_id || '  ' || name || '  created ' || to_char(created_at at time zone 'utc', 'YYYY-MM-DD')
+  || coalesce('  last used ' || to_char(last_used_at at time zone 'utc', 'YYYY-MM-DD'), '  never used')
+  || coalesce('  revoked ' || to_char(revoked_at at time zone 'utc', 'YYYY-MM-DD'), '')
+from tokens join repositories on repositories.id = repository_id order by tokens.id
+"""
+
+/// What to print.
+pub fn operate(mut db: pg.Conn, args: Vec<str>) -> str
+    needs { std.sys.Net, std.sys.Poll, LibCrypto } fails { pg.Error, BadCommand, NoRandomness }
+{
+    match (args[0], args.len()) {
+        ("add-repository", 3) => {
+            let _ = db.query("insert into repositories (github_id, name) values ($1::bigint, $2) on conflict (github_id) do update set name = excluded.name",
+                [id_param(args[1])?, pg.Param.text(args[2])], 0, .None)?
+            "added ${args[2]}"
+        },
+        ("list-repositories", 1) => lines(db.query("select github_id || '  ' || name from repositories order by name", [], 0, .None)?.rows),
+        ("remove-repository", 2) => {
+            let removed = db.query("delete from repositories where github_id = $1::bigint returning name", [id_param(args[1])?], 0, .None)?.rows
+            if removed.len() == 0 { fail BadCommand { reason: "no repository has this ID" } }
+            "removed ${cell(removed[0][0])}"
+        },
+        ("create-token", 2) => {
+            let token = "$TOKEN_PREFIX${random_hex()?}"
+            let created = db.query("insert into tokens (repository_id, hash) select id, decode($2, 'hex') from repositories where github_id = $1::bigint returning id",
+                [id_param(args[1])?, pg.Param.text(sha256_hex(token))], 0, .None)?.rows
+            if created.len() == 0 { fail BadCommand { reason: "no repository has this ID" } }
+            token
+        },
+        ("list-tokens", 1) => lines(db.query(LIST_TOKENS, [], 0, .None)?.rows),
+        ("revoke-token", 2) => {
+            let revoked = db.query("update tokens set revoked_at = now() where id = $1::bigint and revoked_at is null returning id", [id_param(args[1])?], 0, .None)?.rows
+            if revoked.len() == 0 { fail BadCommand { reason: "no working token has this ID" } }
+            "revoked ${args[1]}"
+        },
+        _ => fail BadCommand { reason: "usage:\n$USAGE" },
+    }
+}
+
+priv fn id_param(text: str) -> pg.Param fails { BadCommand } {
+    let id = std.num.parse_i64(text) catch { _ => fail BadCommand { reason: "an ID is a number" } }
+    pg.Param.text("$id")
+}
+
+priv fn lines(rows: Vec<Vec<Option<Vec<u8>>>>) -> str {
+    let out = ""
+    for row in rows { out.push("${cell(row[0])}\n") }
+    out
+}

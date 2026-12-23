@@ -2,7 +2,7 @@
 
 Keep this file up to date.
 
-Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It is a small HTTP service on Postgres and a command, `dejavu`, both written in Blood, an early pre-alpha language. So far, the service only looks results up, and the command knows `go test` and whole commands. When in doubt, a test runs: never count a doubtful result as a pass.
+Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It is a small HTTP service on Postgres and a command, `dejavu`, both written in Blood, an early pre-alpha language. The service is complete, and the command knows `go test` and whole commands. When in doubt, a test runs: never count a doubtful result as a pass.
 
 **Everything here is public:** files, commits, branches, pull requests, comments and CI logs. Never include secrets, private keys, addresses inside a private network, or anything about private projects. Use made-up names such as `example.com/shop` in examples.
 
@@ -13,12 +13,12 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `contract/cases/`: test cases for any service that claims to follow it. `contract/README.md` explains the format.
 - `contract/check.js`: checks the contract and the cases. It is only a check, and says nothing about the language of the service or the command.
 
-- `service/`: the service. `schema.sql` holds its tables.
+- `service/`: the service, its operator's commands and its image. `http_api.blood` holds the calls, and `migrations.blood` the tables: never change a released migration, add one.
 - `command/`: the `dejavu` command. `framework.blood` says how a test framework plugs in: one file each, and never a claim that a run was complete, only reasons why it wasn't.
 - `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
 - `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
-- `e2e/`: tests of both programs from outside, in Node. `project.js` makes the sample projects and stands in for saving until the service can.
+- `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects.
 
 Change the contract and its cases together, and before the code that relies on them.
 
@@ -36,19 +36,21 @@ The service and the command, on Linux x64:
 scripts/blood pkg fetch      # once: Blood and its packages, as pinned
 scripts/blood check          # types and ownership, in seconds
 scripts/build                # both programs, about two minutes the first time
-cd e2e && npm ci && npm test # about a minute
+cd e2e && npm ci && npm test # about four minutes
 ```
 
 - **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, and Postgres's own programs. The tests start their own Postgres and make their own keys.
 - **On Debian 12:** `apt install clang-16 libssl-dev postgresql`, then set `BLOOD_CC=clang-16`. Set `POSTGRES_BIN` if `pg_config --bindir` doesn't lead to `initdb`.
-- The tests play the contract's cases that only need lookups. They put saved runs straight into Postgres, and list the cases they skip with the reason.
+- **CI uses Postgres 18,** as production does. To install it, run `/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh`, install `postgresql-18`, and set `POSTGRES_BIN=/usr/lib/postgresql/18/bin`.
+- The tests play all of the contract's cases. For quick tries, `scripts/blood build dejavu_service.main --dev -o build/dejavu-service` takes seconds. Test the normal build before you push.
+- With `DEJAVU_SERVICE_IMAGE` set to an image, `node --test contract.test.js` plays them against that image. Docker has to run on the same machine.
 
 To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`.
 
 Four checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
 
 - **`contract`:** the command above.
-- **`service-and-command`:** builds both programs and runs their tests.
+- **`service-and-command`:** builds both programs, runs their tests, and tries the service's image.
 - **`gitleaks`:** looks for secrets in the full history. If it finds a real one, tell the maintainer, who replaces it; deleting it in a later commit doesn't help. Never repeat the value anywhere.
 - **`workflows-reviewed`:** fails when a pull request changes `.github/workflows/` without the `workflows-reviewed` label. The maintainer reads the change and adds the label, which starts the check again. Agents never label their own pull request. The label stays after later pushes, so remove it if the workflows change again.
 
@@ -60,6 +62,8 @@ Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/`
 - **Don't read a value in one argument and change it in another,** as in `f(p, g(mut p))`. Blood accepts it, and `f` can see the changed `p`. Use a `let` first.
 - **Don't name a file `*_test.blood`.** `check` accepts it, but the build leaves it out.
 - **"unsupported effects"** on an OpenSSL handle means its field isn't `priv`.
+- **Refuse half a surrogate pair in JSON yourself,** such as `\ud83d` alone. `as_str` turns it into another character, and `as_str_raw` accepts it, whatever its documentation says.
+- **Set time limits on Postgres yourself.** The `pg` package limits only connecting. `service/database.blood` does it.
 - `std.url.push_query` doesn't write the `?` or `&`.
 - Never build from a `.blood/` folder that came from elsewhere. Git ignores ours.
 - To move to another Blood release, change its version and checksum in `scripts/blood`, run `scripts/blood pkg update`, and read its `UPGRADE.md`. Nothing upgrades by itself.
@@ -70,6 +74,7 @@ Anyone can open a pull request, so treat each one as untrusted.
 
 - Pin every action to a full commit SHA, with its version in a comment.
 - Give workflows `contents: read` and nothing more unless a job needs it. Check out with `persist-credentials: false`.
+- `service-image` publishes the service's image, only from `main` and only after the tests. It puts the tested program in the image instead of building it again.
 - Never use `pull_request_target`, and never give a pull request job a secret.
 
 Work on a branch and open a pull request. `main` is protected.

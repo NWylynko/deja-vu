@@ -1,0 +1,41 @@
+/// Removes runs a day after their branch is deleted, or 30 days after they were saved.
+///
+/// This happens after a run is saved, so it needs no timer. While nothing is saved, nothing grows.
+namespace dejavu_service
+
+priv const DUE: str = "(branch_deleted_at <= now() - interval '1 day' or recorded_at <= now() - interval '30 days')"
+
+/// At most this many groups of runs go at once, so that nobody waits long for it. A save adds at
+/// most one group, so removal always catches up.
+priv const REMOVE_DUE_RUNS: str = """
+with due as (
+  select distinct tree, suite, os, arch, language from runs
+  where repository_id = $1::bigint and $DUE
+  limit 5
+)
+delete from runs using due
+where runs.repository_id = $1::bigint and (runs.tree, runs.suite, runs.os, runs.arch, runs.language) = (due.tree, due.suite, due.os, due.arch, due.language)
+"""
+
+priv const REMOVE_UNUSED_TESTS: str = """
+delete from tests where repository_id = $1::bigint and not exists (select from results where test_id = tests.id)
+"""
+
+pub fn remove_due_runs(mut db: pg.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { pg.Error } {
+    let due = db.query("select distinct repository_id::text from runs where $DUE limit 10", [], 8, .Auto)?.rows
+    for row in due {
+        let repository = cell(row[0])
+        let removed = db.tx { mut tx =>
+            // The same lock as for saving, but if it is taken, the next save tries again.
+            let free = tx.query("select id from repositories where id = $1::bigint for no key update skip locked", [pg.Param.text(repository)], 9, .Auto)?.rows
+            if free.len() == 0 {
+                0
+            } else {
+                let count = tx.exec(REMOVE_DUE_RUNS, [pg.Param.text(repository)], 10, .Auto)?
+                let _ = tx.exec(REMOVE_UNUSED_TESTS, [pg.Param.text(repository)], 11, .Auto)?
+                count
+            }
+        }?
+        std.sys.Stdio.eprintln("cleanup: removed $removed runs of repository $repository")
+    }
+}

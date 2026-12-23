@@ -1,5 +1,5 @@
-/// RS256 signatures, checked by OpenSSL's libcrypto. Blood's own cryptography is unaudited, so it
-/// never decides whether a login is real.
+/// OpenSSL's libcrypto: RS256 signatures, hashes and random bytes. Blood's own cryptography is
+/// unaudited, so it never decides whether a login is real.
 namespace dejavu_service
 
 @derive(Copy)
@@ -13,7 +13,7 @@ priv linear struct PublicKey { priv raw: u64 }
 @repr(transparent)
 priv linear struct DigestContext { priv raw: u64 }
 
-pub extern service LibCrypto {
+pub shareable extern service LibCrypto {
     priv fn bio_from(@ptr data: [u8], len: i32) -> Option<Bio> = "BIO_new_mem_buf";
     priv fn bio_free(bio: Bio) -> i32 = "BIO_free";
     priv fn read_public_key(bio: Bio, out: u64) -> Option<PublicKey> = "d2i_PUBKEY_bio";
@@ -24,6 +24,24 @@ pub extern service LibCrypto {
     priv fn sha256() -> u64 = "EVP_sha256";
     priv fn verify_init(ctx: DigestContext, pctx: u64, md: u64, engine: u64, key: PublicKey) -> i32 = "EVP_DigestVerifyInit";
     priv fn verify(ctx: DigestContext, signature: [u8], message: [u8]) -> i32 = "EVP_DigestVerify";
+    priv fn random(@ptr mut out: [u8], len: i32) -> i32 = "RAND_bytes";
+    priv fn hash(data: [u8], @ptr mut out: [u8]) -> u64 = "SHA256";
+}
+
+pub struct NoRandomness {}
+
+/// 32 random bytes, in hexadecimal.
+pub fn random_hex() -> str needs { LibCrypto } fails { NoRandomness } {
+    let bytes: [u8; 32] = [0; 32]
+    if LibCrypto.random(mut bytes, 32) != 1 { fail NoRandomness {} }
+    std.enc.hex_str(bytes)
+}
+
+/// The SHA-256 of `text`, in hexadecimal.
+pub fn sha256_hex(text: str) -> str needs { LibCrypto } {
+    let digest: [u8; 32] = [0; 32]
+    let _ = LibCrypto.hash(text, mut digest)
+    std.enc.hex_str(digest)
 }
 
 /// Fails unless `signature` is an RS256 signature of `message` by the DER public key `der`.

@@ -20,7 +20,9 @@ async function freePort() {
   return port;
 }
 
-export async function startService() {
+const CLIENT_ADDRESS_HEADER = "X-Test-Client-Address";
+
+export async function startService({ issuer: issuerOptions, settings: moreSettings = {} } = {}) {
   const folder = mkdtempSync(join(tmpdir(), "dejavu-e2e-"));
   const bin = process.env.POSTGRES_BIN ?? execFileSync("pg_config", ["--bindir"], { encoding: "utf8" }).trim();
   const postgresPort = await freePort();
@@ -33,66 +35,88 @@ export async function startService() {
   startPostgres();
   const databaseUrl = `postgres://dejavu:${password}@127.0.0.1:${postgresPort}/postgres`;
   const database = new pg.Pool({ connectionString: databaseUrl });
-  database.on("error", () => {}); // A test stops Postgres on purpose.
-  await database.query(readFileSync(join(root, "service/schema.sql"), "utf8"));
+  database.on("error", () => {}); // Some tests stop Postgres on purpose.
 
-  const issuer = await startIssuer();
+  const issuer = await startIssuer(issuerOptions);
   const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
   const log = [];
-  const service = spawn(join(root, "build/dejavu-service"), {
-    env: { PATH: process.env.PATH, DEJAVU_DATABASE_URL: `${databaseUrl}?sslmode=disable`, DEJAVU_PORT: String(port), DEJAVU_GITHUB_ISSUER: issuer.url },
-    stdio: ["ignore", "inherit", "pipe"],
-  });
-  await new Promise((resolve, reject) => {
-    service.stderr.on("data", (text) => {
-      log.push(String(text));
-      if (log.join("").includes("dejavu service on")) resolve();
+  const program = join(root, "build/dejavu-service");
+  const env = {
+    PATH: process.env.PATH, DEJAVU_DATABASE_URL: `${databaseUrl}?sslmode=disable`, DEJAVU_PORT: String(port),
+    DEJAVU_GITHUB_ISSUER: issuer.url, DEJAVU_CLIENT_ADDRESS_HEADER: CLIENT_ADDRESS_HEADER, ...moreSettings,
+  };
+
+  // With DEJAVU_SERVICE_IMAGE, that image runs the service instead. Everything else stays the same.
+  const image = process.env.DEJAVU_SERVICE_IMAGE;
+  const settings = Object.keys(env).filter((name) => name.startsWith("DEJAVU_"));
+  const [command, commandArguments] = image
+    ? ["docker", ["run", "--rm", "--network", "host", ...settings.flatMap((name) => ["--env", name]), image]]
+    : [program, []];
+
+  /** Starts the program, and waits until its log has every text in `until`. */
+  async function startProgram(until) {
+    const service = spawn(command, commandArguments, { env: image ? { ...process.env, ...env } : env, stdio: ["ignore", "inherit", "pipe"] });
+    running.service = service;
+    const from = log.length;
+    await new Promise((resolve, reject) => {
+      service.stderr.on("data", (text) => {
+        log.push(String(text));
+        if (until.every((line) => log.slice(from).join("").includes(line))) resolve();
+      });
+      service.once("exit", (code, signal) => reject(new Error(`the service stopped with ${code ?? signal}: ${log.join("")}`)));
     });
-    service.once("exit", (code) => reject(new Error(`the service stopped with ${code}: ${log.join("")}`)));
-  });
+  }
 
-  return {
-    url: `http://127.0.0.1:${port}`, service, issuer, database, log, startPostgres, stopPostgres,
+  const running = {
+    url, issuer, database, log, folder, bin, password, databaseUrl, startPostgres, stopPostgres, startProgram, program, env,
 
-    async addRepository(name = "example/shop") {
-      const repository = { githubId: randomInt(1, 2 ** 47), name };
-      const added = await database.query("insert into repositories (github_id, name) values ($1, $2) returning id", [repository.githubId, name]);
-      return { ...repository, id: added.rows[0].id };
+    /** Every Postgres process, so that a test can freeze them. */
+    postgresProcesses() {
+      const main = readFileSync(join(folder, "data/postmaster.pid"), "utf8").split("\n")[0];
+      return [main, ...readFileSync(`/proc/${main}/task/${main}/children`, "utf8").trim().split(" ")].map(Number);
     },
 
-    /** Saves a run like `POST /v1/runs` will. `run` is that call's body. */
+    /** Runs one of the program's own commands, as its operator does. */
+    operate: (...args) => execFileSync(program, args, { env, encoding: "utf8" }).trim(),
+
+    addRepository(name = "example/shop") {
+      const githubId = randomInt(1, 2 ** 47);
+      running.operate("add-repository", String(githubId), name);
+      return { githubId, name };
+    },
+    createToken: (repository) => running.operate("create-token", String(repository.githubId)).match(/dejavu_[0-9a-f]+/)[0],
+
+    /** Each caller without an `address` gets a new one, so that failed logins don't add up between tests. */
+    async call(method, path, { token, body, address = randomUUID(), headers = {} } = {}) {
+      const response = await fetch(url + path, {
+        method, body,
+        headers: {
+          [CLIENT_ADDRESS_HEADER]: address,
+          ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers,
+        },
+      });
+      const text = await response.text();
+      return { status: response.status, headers: response.headers, body: text && JSON.parse(text) };
+    },
+
+    /** `run` is the body of `POST /v1/runs`. */
     async saveRun(repository, run) {
-      const client = await database.connect();
-      try {
-        await client.query("begin");
-        const { os, arch, language } = run.environment;
-        const saved = await client.query(
-          `insert into runs (repository_id, run_id, tree, commit, branch, suite, os, arch, language, rerun, completion, recorded_at)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, date_trunc('milliseconds', clock_timestamp())) returning id, recorded_at`,
-          [repository.id, run.id, run.tree, run.commit, run.branch, run.suite, os, arch, language, run.rerun, run.completion],
-        );
-        for (const { name, title, outcome, milliseconds } of run.results) {
-          const known = await client.query(
-            `insert into tests (repository_id, suite, name) values ($1, $2, $3)
-             on conflict (repository_id, suite, name) do update set name = excluded.name returning id`,
-            [repository.id, run.suite, name],
-          );
-          await client.query("insert into results values ($1, $2, $3, $4, $5)", [saved.rows[0].id, known.rows[0].id, outcome, title, milliseconds]);
-        }
-        await client.query("commit");
-        return { id: run.id, recordedAt: saved.rows[0].recorded_at.toISOString() };
-      } finally {
-        client.release();
-      }
+      const { status, body } = await running.call("POST", "/v1/runs", { token: issuer.token(repository), body: JSON.stringify(run) });
+      if (status !== 201) throw new Error(`saving a run got ${status}: ${JSON.stringify(body)}`);
+      return body;
     },
 
     async stop() {
-      service.removeAllListeners("exit");
-      service.kill();
+      running.service.removeAllListeners("exit");
+      running.service.kill();
       issuer.stop();
       await database.end();
       stopPostgres();
       rmSync(folder, { recursive: true });
     },
   };
+  await startProgram(["dejavu service on", ...(issuerOptions?.hangs ? [] : ["GitHub's keys are read"])]);
+  return running;
 }

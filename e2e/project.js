@@ -1,5 +1,4 @@
 // Runs `dejavu` the way a project will: through scripts/dejavu, in a Git repository with Go tests.
-import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -30,27 +29,21 @@ export async function startWorld() {
   mkdirSync(realTool);
   symlinkSync(join(root, "build/dejavu"), join(realTool, "dejavu"));
   const service = await startService();
-  const repositories = new Map();
   const saved = [];
   const answers = {}; // A test can put its own `save` here.
 
-  // Until the service can save, this stands in for POST /v1/runs. Lookups go to the real service.
+  // Passes everything on to the service, and keeps what `dejavu` saved for the tests to look at.
   const front = createServer(async (request, response) => {
     let body = "";
     for await (const part of request) body += part;
-    if (request.method === "GET") {
-      const answer = await fetch(service.url + request.url, { headers: { Authorization: request.headers.authorization } });
-      return response.writeHead(answer.status).end(await answer.text());
+    if (request.method === "POST") {
+      saved.push(JSON.parse(body));
+      if (answers.save) return answers.save(response);
     }
-    const run = JSON.parse(body);
-    saved.push(run);
-    if (answers.save) return answers.save(response);
-    const repository = repositories.get(request.headers.authorization.replace("Bearer ", ""));
-    if (!repository) return response.writeHead(401).end("{}");
-    checkRun(run);
-    assert.equal(request.headers["content-type"], "application/json");
-    const answer = await service.saveRun(repository, run);
-    response.writeHead(201).end(JSON.stringify(answer));
+    const { authorization, "content-type": type } = request.headers;
+    const headers = { ...(authorization && { authorization }), ...(type && { "content-type": type }) };
+    const answer = await fetch(service.url + request.url, { method: request.method, headers, body: body || undefined });
+    response.writeHead(answer.status).end(await answer.text());
   }).listen(0, "127.0.0.1");
   await once(front, "listening");
   const url = `http://127.0.0.1:${front.address().port}`;
@@ -97,12 +90,10 @@ export async function startWorld() {
       return this.run(at, { args: ["check", "--suites", suites], ...more });
     },
 
-    /** A new repository on the service, and what `dejavu` needs to log in to it. */
-    async login() {
-      const repository = await service.addRepository();
-      const token = service.issuer.token(repository);
-      repositories.set(token, repository);
-      return { repository, env: { DEJAVU_URL: url, DEJAVU_TOKEN: token } };
+    /** A new repository on the service, and what `dejavu` needs to log in to it: GitHub's token, or the repository's own. */
+    async login({ own = false } = {}) {
+      const repository = service.addRepository();
+      return { repository, env: { DEJAVU_URL: url, DEJAVU_TOKEN: own ? service.createToken(repository) : service.issuer.token(repository) } };
     },
     /** The same, with a run already saved. */
     async recorded(at, outcomes = {}, more = {}) {
@@ -132,16 +123,3 @@ export async function startWorld() {
 export const allPassed = Object.fromEntries(everything.map((name) => [name.replace(".", " "), "passed"]));
 export const outcomes = (run) => Object.fromEntries(run.results.map(({ name, outcome }) => [name.replace("example.com/shop/", ""), outcome]));
 export const until = async (condition) => { while (!condition()) await new Promise((resolve) => setTimeout(resolve, 50)); };
-
-/** The rules for a run in contract/openapi.yaml that a mistake in the command could break. */
-function checkRun(run) {
-  assert.deepEqual(Object.keys(run).filter((key) => key !== "branch").sort(), ["commit", "completion", "environment", "id", "rerun", "results", "suite", "tree"]);
-  assert.match(run.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  assert.deepEqual(Object.keys(run.environment).sort(), ["arch", "language", "os"]);
-  assert.equal(new Set(run.results.map(({ name }) => name)).size, run.results.length, "a name twice");
-  for (const { name, outcome, milliseconds, ...more } of run.results) {
-    assert.ok(name.length > 0 && name.length <= 1000 && Number.isInteger(milliseconds) && milliseconds >= 0);
-    assert.ok(outcome === "passed" || (outcome === "failed" && run.completion !== "interrupted"), outcome);
-    assert.deepEqual(more, {});
-  }
-}

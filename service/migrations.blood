@@ -1,0 +1,88 @@
+/// The tables. The service brings them up to date when it starts.
+namespace dejavu_service
+
+/// Each entry is applied once, in order. Never change one that has been released: add another.
+priv const MIGRATIONS: [str; 1] = ["""
+create table repositories (
+  id bigint generated always as identity primary key,
+  github_id bigint not null unique,
+  name text not null
+);
+
+create table tokens (
+  id bigint generated always as identity primary key,
+  repository_id bigint not null references repositories on delete cascade,
+  hash bytea not null unique,
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz,
+  revoked_at timestamptz
+);
+
+create table runs (
+  id bigint generated always as identity primary key,
+  repository_id bigint not null references repositories on delete cascade,
+  run_id uuid not null,
+  tree text not null,
+  commit text not null,
+  branch text,
+  suite text not null,
+  os text not null,
+  arch text not null,
+  language text not null,
+  rerun boolean not null,
+  completion text not null check (completion in ('complete', 'incomplete', 'interrupted')),
+  recorded_at timestamptz not null,
+  branch_deleted_at timestamptz,
+  unique (repository_id, run_id)
+);
+create index runs_same_code on runs (repository_id, tree, suite, os, arch, language);
+create index runs_branch on runs (repository_id, branch) where branch_deleted_at is null;
+create index runs_recorded_at on runs (recorded_at);
+create index runs_branch_deleted_at on runs (branch_deleted_at) where branch_deleted_at is not null;
+
+-- A name can be longer than Postgres can index, so its hash is what makes it unique.
+create table tests (
+  id bigint generated always as identity primary key,
+  repository_id bigint not null references repositories on delete cascade,
+  suite text not null,
+  name text not null,
+  name_hash bytea not null,
+  unique (repository_id, suite, name_hash)
+);
+
+create table results (
+  run_id bigint not null references runs on delete cascade,
+  test_id bigint not null references tests on delete cascade,
+  outcome text not null check (outcome in ('passed', 'failed')),
+  title text,
+  milliseconds integer not null,
+  primary key (run_id, test_id)
+);
+create index results_test on results (test_id);
+"""]
+
+priv struct NewerDatabase { version: u64 }
+
+pub fn migrate_database(config: pg.Config)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, SocketOptions }
+    fails { pg.Error, NewerDatabase, std.Malformed, std.Overflow }
+{
+    let db = connect_database(config)?
+    defer pg.Conn.close(move db)
+    migrate(mut db)?
+}
+
+/// Safe to run from several processes at once: the lock lets one of them go first.
+priv fn migrate(mut db: pg.Conn) needs { std.sys.Net, std.sys.Poll } fails { pg.Error, NewerDatabase, std.Malformed, std.Overflow } {
+    db.tx { mut tx =>
+        let _ = tx.simple_query("select pg_advisory_xact_lock(3300260)")?
+        let _ = tx.simple_query("create table if not exists schema_migrations (version integer primary key, applied_at timestamptz not null default now())")?
+        let found = tx.query("select coalesce(max(version), 0)::text from schema_migrations", [], 1, .None)?.rows
+        let version = std.num.parse_u64(cell(found[0][0]))?
+        if version > MIGRATIONS.len() { fail NewerDatabase { version } }
+        for i in version..MIGRATIONS.len() {
+            let _ = tx.simple_query(MIGRATIONS[i])?
+            let _ = tx.simple_query("insert into schema_migrations (version) values (${i + 1})")?
+        }
+    }?
+}
