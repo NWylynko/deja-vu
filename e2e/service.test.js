@@ -89,8 +89,10 @@ test("requests that bend the contract are refused, and nothing is saved", async 
   for (const query of [`${new URLSearchParams(code)}&suite=unit`, `${new URLSearchParams(rest)}`, ""]) {
     assert.equal((await running.call("GET", `/v1/results?${query}`, { token })).status, 400, query);
   }
-  assert.equal((await running.call("GET", "/v1/nothing", { token })).status, 404);
-  assert.equal((await running.call("PUT", "/v1/runs", { token })).status, 405);
+  for (const [method, path, status] of [["GET", "/v1/nothing", 404], ["PUT", "/v1/runs", 405]]) {
+    const answer = await running.call(method, path, { token });
+    assert.deepEqual([answer.status, answer.headers.get("Cache-Control")], [status, "no-store"]);
+  }
   assert.deepEqual(await outcomes(repository), {});
 });
 
@@ -279,7 +281,9 @@ test("without Postgres it answers 503, and it recovers as soon as Postgres is ba
   const down = await lookUp(token);
   assert.equal(down.status, 503);
   assert.equal(down.body.code, "unavailable");
-  assert.equal((await running.call("GET", "/healthz")).status, 503);
+  const unhealthy = await running.call("GET", "/healthz");
+  assert.equal(unhealthy.status, 503);
+  for (const { headers } of [down, unhealthy]) assert.equal(headers.get("Cache-Control"), "no-store");
   running.startPostgres();
   for (let i = 0; i < 8; i++) assert.equal((await lookUp(token)).status, 200);
   // Restarted between two requests: every connection is broken, and no caller notices.

@@ -63,7 +63,7 @@ Sign with RS256 and the first key, and put its `kid` in the header. The claims a
 ### Answers
 
 - **`status`** must match. If it is a list, any of them will do.
-- **`headers`** must match. Header names ignore case.
+- **`headers`** must match. Header names ignore case. Every answer has `Cache-Control: no-store`, but only the cases for `never-cached` list it.
 - **`body`:** every field in the case must match. Ignore fields the case doesn't have, because the service may add some.
 - **Lists** must have the same length and the same items, in any order.
 - **`"{{*}}"`** matches any string that isn't empty.

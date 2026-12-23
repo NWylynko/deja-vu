@@ -106,6 +106,10 @@ x-service-rules:
   branch-deleted: >-
     Marking a branch as deleted always gets 204, also when it is unknown or already marked. Its
     results still count straight afterwards.
+  never-cached: >-
+    Every answer has `Cache-Control: no-store`, errors too, so that no cache can hand out an old pass
+    after a newer failure. Only an answer the HTTP server gives by itself, such as to a malformed
+    request, can lack it, and that never holds results.
   health: >-
     `GET /healthz` needs no login and answers 200 when the service can reach its database.
 
@@ -173,6 +177,7 @@ paths:
       responses:
         "201":
           description: The run is saved, now or by an earlier identical request.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SavedRun" }
@@ -200,6 +205,7 @@ paths:
       responses:
         "200":
           description: The results that count.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Results" }
@@ -220,7 +226,9 @@ paths:
           description: The branch name, percent-encoded, so that `/` is sent as `%2F`.
           schema: { $ref: "#/components/schemas/Branch" }
       responses:
-        "204": { description: "The branch is marked, or has no runs." }
+        "204":
+          description: The branch is marked, or has no runs.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/TooManyFailedLogins" }
@@ -235,6 +243,7 @@ paths:
       responses:
         "200":
           description: The service is up.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Health" }
@@ -469,27 +478,37 @@ components:
       type: string
       minLength: 1
 
+  headers:
+    NoStore: { required: true, schema: { type: string, const: no-store } }
+
   responses:
     InvalidRequest:
       description: The request breaks this contract. Nothing was saved.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/InvalidRequest" } } }
     Unauthorized:
       description: No valid login.
       headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
         WWW-Authenticate: { required: true, schema: { type: string, const: Bearer } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Unauthorized" } } }
     RunIdConflict:
       description: Another run in this repository has this ID. Nothing was saved.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/RunIdConflict" } } }
     TooLarge:
       description: The body is over 5 MiB. Nothing was saved.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/TooLarge" } } }
     TooManyFailedLogins:
       description: Too many failed logins from this address.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/TooManyFailedLogins" } } }
     InternalError:
       description: The service failed. Nothing was saved.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/InternalError" } } }
     Unavailable:
       description: The service can't reach its database. Nothing was saved.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Unavailable" } } }

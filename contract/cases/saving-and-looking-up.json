@@ -635,7 +635,7 @@
   },
   {
     "name": "A body of exactly 5 MiB is saved",
-    "rules": ["size-limit"],
+    "rules": ["size-limit", "never-cached"],
     "steps": [
       {
         "login": "token-a",
@@ -705,7 +705,7 @@
           "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
         },
         "padBodyTo": 5242881,
-        "expect": {"status": 413, "body": {"code": "too_large", "message": "{{*}}"}}
+        "expect": {"status": 413, "headers": {"Cache-Control": "no-store"}, "body": {"code": "too_large", "message": "{{*}}"}}
       },
       {
         "login": "token-a",
@@ -935,5 +935,94 @@
     "name": "Health needs no login",
     "rules": ["health"],
     "steps": [{"method": "GET", "path": "/healthz", "expect": {"status": 200, "body": {"status": "ok"}}}]
+  },
+  {
+    "name": "No answer may be cached, whether it is a success or an error",
+    "rules": ["never-cached"],
+    "steps": [
+      {
+        "method": "GET",
+        "path": "/healthz",
+        "expect": {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": {"status": "ok"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": []
+        },
+        "expect": {"status": 201, "headers": {"Cache-Control": "no-store"}, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": []
+        },
+        "expect": {"status": 409, "headers": {"Cache-Control": "no-store"}, "body": {"code": "run_id_conflict", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "main",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 400, "headers": {"Cache-Control": "no-store"}, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      },
+      {
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 401, "headers": {"Cache-Control": "no-store", "WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "DELETE",
+        "path": "/v1/branches/agent%2Fcart",
+        "expect": {"status": 204, "headers": {"Cache-Control": "no-store"}}
+      }
+    ]
   }
 ]

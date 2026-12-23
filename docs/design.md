@@ -82,6 +82,8 @@ Passes never carry over to different code, so a line number is safe. A test with
 - `DELETE /v1/branches/{name}` marks a branch as deleted.
 - `GET /healthz` says whether the service is up.
 
+Every answer says `Cache-Control: no-store`, so that no cache can hand out an old pass after a newer failure.
+
 | Table | Holds |
 | --- | --- |
 | `repositories` | GitHub ID, name |
