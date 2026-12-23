@@ -105,8 +105,14 @@ The slice is saving and looking up results, both logins, `dejavu run` for Go and
 
 ## 10. Existing work to reuse
 
-**Recommendation: reuse the frameworks' own skipping, and build only the service and CLI.** I found nothing that shares exact per-test passes between machines for these frameworks. I read these tools' documentation but didn't run them.
+**Recommendation: reuse the frameworks' own skipping, and build only the service and CLI.** I found nothing that shares exact per-test passes between machines for these frameworks. I tried Go's cache; for the other tools I only read the documentation.
 
+- **Go's own test cache** can be shared between machines through `GOCACHEPROG`, and reuses passes even across commits. It works per package. A result also depends on environment variables the tests read, and on the path and time of repository files they open. I shared one between two checkouts of the same clubhouse-cli commit, using the 47 packages that pass in my workspace:
+  - In the same folder, 45 were reused and the run took 54 s.
+  - In another folder, none were reused without `-trimpath`, and 33 with it.
+  - With another `HOME`, `USER` and `PATH` as well, as on a GitHub runner, 16 were reused. The slowest all ran again, and the run took 678 s.
+
+  **So point 9 stays as it is.** An existing server, vearutop/gocacheprog, worked unchanged and could be added later to save compiling. It has one shared password and stores its data on disk, not in Postgres.
 - **already-tested, testedtree:** whole checks only.
 - **teststamp:** per test, but only for pytest.
 - **tiacore, trimtest:** predict which tests a change affects, so they skip tests that never ran on this code. Both are under three months old.
@@ -119,5 +125,6 @@ The slice is saving and looking up results, both logins, `dejavu run` for Go and
 ## Not checked
 
 - GitHub's login, the deleted-branch workflow and the action: these come from GitHub's documentation.
+- Go's shared cache on a real GitHub runner, or with `-race`.
 - macOS, Windows, ARM, Playwright with a real browser, and the real Postgres cluster.
 - Whether agents run clubhouse-cli's full tests in their workspaces today.
