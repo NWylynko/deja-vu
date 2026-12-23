@@ -61,6 +61,12 @@ pub layer RequestReader(guard: LoginGuard): http.Exchange needs { std.sys.Clock,
         if meta.match_status == 405 { return .Reply(http.Response.error_json(405, "method_not_allowed", "This address doesn't take this method.")) }
         .Reply(http.Response.error_json(404, "not_found", "There is nothing here."))
     }
+
+    /// Every answer passes here, the workers' too. Only those Blood's server gives by itself don't, such as to a malformed request.
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let added = try { head.headers.set("Cache-Control", "no-store")? }
+        assert added is .Ok(_)
+    }
 }
 
 priv fn too_large() -> http.Response { http.Response.error_json(413, "too_large", "The body is over 5 MiB.") }

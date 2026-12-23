@@ -110,8 +110,10 @@ function checkRequest(where, request) {
     }
     const defined = response.headers ?? {};
     for (const [name, header] of Object.entries(defined)) {
+      // Every answer has Cache-Control, so only the cases about it list it.
+      if (headers[name] === undefined && name === "Cache-Control") continue;
       if (headers[name] === undefined) problem(where, `the case must expect the header ${name}`);
-      else for (const error of errorsIn(header.schema, headers[name])) problem(where, `header ${name} ${error}`);
+      else for (const error of errorsIn(resolve(header).schema, headers[name])) problem(where, `header ${name} ${error}`);
     }
     for (const name of Object.keys(headers)) {
       if (!defined[name]) problem(where, `header ${name} is not in the contract`);
@@ -126,6 +128,14 @@ function checkRequest(where, request) {
   } else {
     if (request.schemaAllows) problem(where, "schemaAllows is only for a step that expects 400");
     if (status !== 401) for (const error of errors) problem(where, `request ${error}`);
+  }
+}
+
+for (const [path, methods] of Object.entries(contract.paths)) {
+  for (const [method, { responses }] of Object.entries(methods)) {
+    for (const [status, response] of Object.entries(responses)) {
+      if (!resolve(response).headers?.["Cache-Control"]) problem("openapi.yaml", `${method} ${path} ${status} has no Cache-Control header`);
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 [
   {
     "name": "After 100 failed logins, even a valid one is refused",
-    "rules": ["failed-login-limit"],
+    "rules": ["failed-login-limit", "never-cached"],
     "steps": [
       {
         "login": "token-unknown",
@@ -28,7 +28,7 @@
           "arch": "x64",
           "language": "go@1.27.5"
         },
-        "expect": {"status": 429, "body": {"code": "too_many_failed_logins", "message": "{{*}}"}}
+        "expect": {"status": 429, "headers": {"Cache-Control": "no-store"}, "body": {"code": "too_many_failed_logins", "message": "{{*}}"}}
       },
       {
         "login": "token-a",
