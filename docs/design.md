@@ -188,7 +188,7 @@ The result counts only if all of this holds:
 
 Otherwise, the script stops whatever is left and runs the plain test command, whose result counts. That covers a command that is missing, crashes, prints garbage or exits 0 without doing anything.
 
-**Hanging:** tests can take an hour, so there is no limit on the whole run. The command writes the process ID of each program it starts to the file `child`. If it runs for 30 seconds while no such program is running, the script stops it and runs the plain command.
+**Hanging:** tests can take an hour, so there is no limit on the whole run. The command writes the process ID of each program it starts to the file `child`. If it runs for 30 seconds while no such program is running, the script stops it and runs the plain command. The script ignores 0, 1 and its own process ID in that file, because stopping those would stop the script itself or the whole machine.
 
 **Stopping a run:** the script first stops the tests and leaves the file `interrupted`. The command then has 15 seconds to save what passed. The script exits with 130, whatever the command says.
 

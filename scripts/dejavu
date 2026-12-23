@@ -45,9 +45,18 @@ kill_tree() {
   kill -KILL "$1" 2>/dev/null
 }
 
-stop_tests() {
+# Sets `child` to the process `dejavu` says it waits for, or to nothing. Stopping 0 or this script ($$)
+# would stop ourselves, and stopping 1 everything on the machine, so those never count.
+read_child() {
   child=$(cat "$report/child" 2>/dev/null)
-  case "$child" in "" | *[!0-9]*) ;; *) kill_tree "$child" ;; esac
+  case "$child" in *[!0-9]*) child= ;; esac
+  child=${child#"${child%%[!0]*}"} # without leading zeros
+  case "$child" in 1 | $$) child= ;; esac
+}
+
+stop_tests() {
+  read_child
+  [ -z "$child" ] || kill_tree "$child"
 }
 
 stop_all() {
@@ -85,9 +94,8 @@ trap interrupted INT TERM HUP
 
 ticks=0
 while is_running "$tool"; do
-  child=$(cat "$report/child" 2>/dev/null)
-  case "$child" in "" | *[!0-9]*) child=0 ;; esac
-  if [ "$child" != 0 ] && is_running "$child"; then ticks=0; else ticks=$((ticks + 1)); fi
+  read_child
+  if [ -n "$child" ] && is_running "$child"; then ticks=0; else ticks=$((ticks + 1)); fi
   if [ "$ticks" -gt $((hang_limit * 5)) ]; then
     echo "scripts/dejavu: dejavu hangs" >&2
     stop_all
