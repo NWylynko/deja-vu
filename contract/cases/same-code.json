@@ -16,7 +16,7 @@
           "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
           "rerun": false,
           "completion": "complete",
-          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "skipped", "milliseconds": 12}]
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
         },
         "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
       },
