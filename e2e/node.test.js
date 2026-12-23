@@ -1,6 +1,6 @@
 // `dejavu run` around `node --test`: what counts as a pass, and what Node may leave out.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { outcomes, startWorld, until } from "./project.js";
@@ -118,10 +118,11 @@ test("Node: a file that breaks without naming a test records nothing of itself",
     "a syntax error": `const = 1;`,
     "stopped": `test("stops", () => process.kill(process.pid, "SIGKILL"));`,
   })) {
-    const at = project({ "cart.test.mjs": `test("early", () => {});\n${breaks}\n`, "till.test.mjs": `test("opens", () => {});\n` });
+    const at = project({ "cart.test.mjs": `test("early", () => mark("early"));\n${breaks}\n`, "till.test.mjs": `test("opens", () => {});\n` });
     const { env } = await world.login();
     const first = await run(at, { env });
     assert.equal(first.status, 1, `${what}: ${first.output}`);
+    assert.ok(first.ran.length <= 1, `${what}: Node named the file, so there is no second run`);
     assert.deepEqual([titles(world.saved.at(-1)), world.saved.at(-1).completion], [{ "till.test.mjs opens": "passed" }, "incomplete"], what);
     const second = await run(at, { env });
     assert.equal(second.status, 1, what);
@@ -129,19 +130,85 @@ test("Node: a file that breaks without naming a test records nothing of itself",
   }
 });
 
-test("Node: when Node fails without naming a test, nothing is recorded, so the next run fails too", async () => {
+test("Node: when Node fails without naming a test, the plain command decides and nothing is recorded", async () => {
   // Node writes the rerun file at the very end, which fails if a test put a folder in its place.
-  const at = project({ "cart.test.mjs": `import { mkdirSync, rmSync } from "node:fs";
-test("adds", () => {});
-test("in the way", () => { const file = process.execArgv.find((arg) => arg.startsWith("--test-rerun-failures="))?.split("=")[1]; if (file) { rmSync(file); mkdirSync(file); } });\n` });
-  const { env, repository } = await world.login();
-  await world.record(at, repository, {}, { environment: { os: "linux", arch: process.arch, language }, results: [{ name: "cart.test.mjs:6:1 adds", outcome: "passed", milliseconds: 1 }] });
-  for (let i = 0; i < 2; i++) {
-    const { status, output } = await run(at, { env });
-    assert.notEqual(status, 0, output);
-    assert.match(output, /fail 0/);
-    assert.equal((await world.check(at, { env })).stdout, "run\n");
+  const inTheWay = `import { mkdirSync, rmSync } from "node:fs";
+test("adds", () => mark("adds"));
+test("in the way", () => { const file = process.execArgv.find((arg) => arg.startsWith("--test-rerun-failures="))?.split("=")[1]; if (file) { rmSync(file); mkdirSync(file); } });\n`;
+  for (const more of ["", `test("skipped", { skip: true }, () => {});\n`]) {
+    const at = project({ "cart.test.mjs": inTheWay + more });
+    const { env, repository } = await world.login();
+    await world.record(at, repository, {}, { environment: { os: "linux", arch: process.arch, language }, results: [{ name: "cart.test.mjs:6:1 adds", outcome: "passed", milliseconds: 1 }] });
+    const before = world.saved.length;
+    for (let i = 0; i < 2; i++) {
+      const { status, output, ran } = await run(at, { env });
+      assert.match(output, /leaving out 1 tests/);
+      // Newer versions of Node 24 stop our reporter too, so the reason differs.
+      assert.match(output, /\.\n.*nothing is recorded/);
+      assert.deepEqual([status, ran], [0, ["adds"]], output);
+      assert.equal((await world.check(at, { env })).stdout, "run\n");
+    }
+    assert.equal(world.saved.length, before);
   }
+});
+
+test("Node: an exit status that a complete report doesn't explain means a plain run, also with a skipped test", async () => {
+  // Only the process that has our reporter ends with 3, as if we had caused it.
+  const exits = `if (process.execArgv.some((arg) => arg.includes("reporter.mjs"))) process.on("exit", () => { process.exitCode = 3; });\n`;
+  const command = ["node", "--require=./exits.js", "--test", "*.test.mjs"];
+  for (const more of ["", `test("skipped", { skip: true }, () => {});\n`]) {
+    const at = project({ "exits.js": exits, "cart.test.mjs": `test("adds", () => mark("adds"));\n${more}` }, { command, language });
+    const { env } = await world.login();
+    const before = world.saved.length;
+    const { status, output, ran } = await run(at, { env, command });
+    assert.match(output, /Node failed without naming a test or a file\.\n.*nothing is recorded/);
+    assert.deepEqual([status, ran], [0, ["adds", "adds"]], output);
+    assert.equal(world.saved.length, before);
+  }
+});
+
+/** Breaks our reporter, and nothing else, when it writes line `number` of its report. Only `--require` reaches it: Node loads `--import` in the test files alone. */
+const breakReporter = (number) => `let left = ${number};
+const { stringify } = JSON;
+JSON.stringify = (...args) => { if (new Error().stack.includes("reporter.mjs") && --left === 0) throw new Error("the reporter broke"); return stringify(...args); };\n`;
+
+test("Node: when our own report breaks, the plain command decides and nothing is recorded", async () => {
+  // A folder where our report should go. Never a device such as /dev/full: reading that never ends.
+  const inTheWay = join(world.folder, "in-the-way");
+  mkdirSync(inTheWay);
+  symlinkSync(join(world.realTool, "dejavu"), join(inTheWay, "dejavu"));
+  writeFileSync(join(inTheWay, "mktemp"), `#!/bin/sh\nfolder=$(/usr/bin/mktemp "$@") && mkdir "$folder/report" && echo "$folder"\n`, { mode: 0o755 });
+  const breaking = ["node", "--require=./break.js", "--test", "*.test.mjs"];
+  for (const [what, more, suite, cause] of [["a report that can't be written", { tool: inTheWay }, unit, /EISDIR/], ["a reporter that breaks", { command: breaking }, { command: breaking, language }, /the reporter broke/]]) {
+    for (const [body, status, outcome] of [["", 0, "passes"], [`throw new Error("boom");`, 1, "fails"]]) {
+      const at = project({ "break.js": breakReporter(1), "cart.test.mjs": `test("adds", () => { mark("adds"); ${body} });\n` }, suite);
+      const { env } = await world.login();
+      const before = world.saved.length;
+      const first = await run(at, { env, ...more });
+      assert.match(first.output, cause, what);
+      assert.match(first.output, /Node's report has no end\.\n.*nothing is recorded/, what);
+      // Node can stop before the first run gets to the test.
+      assert.deepEqual([first.status, [...new Set(first.ran)]], [status, ["adds"]], `${what}, a project that ${outcome}: ${first.output}`);
+      assert.equal(world.saved.length, before, what);
+      assert.equal((await world.check(at, { env })).stdout, "run\n", what);
+    }
+  }
+});
+
+test("Node: a failure that the report names counts without a second run, even if the report breaks after it", async () => {
+  const breaking = ["node", "--require=./break.js", "--test", "--test-concurrency=1", "*.test.mjs"];
+  const at = project({
+    "break.js": breakReporter(4), // The first file has three lines.
+    "a.test.mjs": `test("adds", () => { mark("adds"); throw new Error("boom"); });\n`,
+    "b.test.mjs": `test("pays", () => mark("pays"));\n`,
+  }, { command: breaking, language });
+  const { env } = await world.login();
+  const { status, ran, output } = await run(at, { env, command: breaking });
+  assert.match(output, /the reporter broke/);
+  assert.notEqual(status, 0, output);
+  assert.deepEqual(ran, ["adds", "pays"], output);
+  assert.deepEqual([titles(world.saved.at(-1)), world.saved.at(-1).completion], [{ "a.test.mjs adds": "failed" }, "incomplete"]);
+  assert.equal((await world.check(at, { env })).stdout, "failed\n");
 });
 
 test("Node: no temporary files stay behind", async () => {

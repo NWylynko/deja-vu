@@ -127,6 +127,8 @@ priv fn is_number(text: str) -> bool {
 priv struct NodeLine {
     name: str = "", outcome: str = "", milliseconds: u64 = 0,
     ran: u64 = 0, gap: str = "", doubt: str = "", end: bool = false,
+    /// A file failed, whether or not one of its tests is to blame.
+    failed: bool = false,
 }
 
 pub fn finish_node(exit: std.sys.Exit, folder: str, mut report: RunReport) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
@@ -140,16 +142,17 @@ pub fn finish_node(exit: std.sys.Exit, folder: str, mut report: RunReport) needs
         if said.gap.len() > 0 { report.gaps.push(said.gap.clone()) }
         if said.doubt.len() > 0 { report.doubt = said.doubt.clone() }
         if said.end { ended = true }
-        if said.outcome == "failed" { report.broke = true }
+        if said.failed || said.outcome == "failed" { report.broke = true }
         if said.outcome == "passed" || said.outcome == "failed" {
             let outcome: Outcome = if said.outcome == "passed" { .Passed } else { .Failed }
             report.results.push(TestResult { name: said.name.clone(), outcome, milliseconds: said.milliseconds })
         }
     }
-    if !ended { report.gaps.push("Node didn't reach the end") }
-    if exit is .Code { code } && code != 0 && !report.broke && report.gaps.len() == 0 {
-        // Any test can be the cause.
-        report.results = []
-        report.gaps.push("Node failed without naming a test or a file")
+    // Our own reporter can be the cause, so the plain command decides. `run` ignores a doubt after an
+    // interrupted run. A failure that the report names counts, even if the report broke after it.
+    if !ended {
+        if report.broke { report.gaps.push("Node's report has no end") } else { report.doubt = "Node's report has no end" }
+    } else if exit is .Code { code } && code != 0 && !report.broke {
+        report.doubt = "Node failed without naming a test or a file"
     }
 }

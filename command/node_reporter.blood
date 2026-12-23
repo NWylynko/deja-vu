@@ -33,6 +33,7 @@ export default async function* (events) {
       if (type === "test:enqueue") files.set(data.file, {});
       if (type !== "test:complete") continue;
       const { passed, error } = data.details;
+      if (!passed) yield line({ failed: true });
       files.get(data.file).closed = passed || error?.failureType === "subtestsFailed" ? "well" : "badly";
     } else if (type === "test:pass" || type === "test:fail") {
       tests.push({ ...data, passed: type === "test:pass" });

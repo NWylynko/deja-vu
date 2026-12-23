@@ -77,6 +77,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **A package that breaks without naming a test** records none of its tests, not even the passes. Any of them could be the cause, and leaving it out next time would hide the problem.
 - **A Node test file counts only if it reached its end.** After `process.exit(0)`, Node calls the whole file passed and leaves out its tests without a word. Nothing of that file is recorded, and the suite isn't complete. The same goes for a file without any `node:test` tests. A Rust test that ends its process is noticed too.
 - **If Node leaves out the wrong test,** because a loop makes other tests than before, everything runs again and nothing is recorded.
+- **If our own report breaks,** or Node or cargo-nextest fails without saying which test or file is to blame, the plain command runs and decides, and nothing is recorded. A failure that the report names counts without a second run.
 - **An interrupted run** saves the Node files that had ended. For Rust it saves nothing, because nextest writes its report at the very end.
 - **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both.
 
