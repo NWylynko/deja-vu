@@ -4,8 +4,8 @@
 set -u
 
 # A release of this repository, and the checksum of its dejavu-linux-x64. Change both together.
-version=0.1.0
-sha256=e3f18743728a49dbfd69d9d1e588fd239faa141730f4bad669e3e75a96bbf9e8
+version=0.2.0
+sha256=83bf3109841364e1f7da33f6fa5d3bc78656521ffb7e824c5b97fdc64c5e55a1
 
 answer() { echo "answer=$1" >> "$GITHUB_OUTPUT"; }
 
