@@ -33,6 +33,7 @@ cd contract && npm ci && npm run check
 The service and the command, on Linux x64:
 
 ```sh
+scripts/blood pkg fetch      # once: Blood and its packages, as pinned
 scripts/blood check          # types and ownership, in seconds
 scripts/build                # both programs, about two minutes the first time
 cd e2e && npm ci && npm test # about a minute

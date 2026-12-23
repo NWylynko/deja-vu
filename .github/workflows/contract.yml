@@ -42,6 +42,7 @@ jobs:
         with:
           go-version: 1.27.5
           cache: false
+      - run: scripts/blood pkg fetch
       - run: scripts/blood check
       - run: scripts/build
       - run: npm ci --ignore-scripts
