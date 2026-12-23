@@ -110,7 +110,7 @@ The service and the command talk over the HTTP API. The "SDKs" are the small rep
 - **clubhouse-cli** needs one framework, and tests are most of the wait: 320 of 391 s in a recent pull request. Compiling still takes about a minute when every test is skipped, unless `dejavu check` ends the job first.
 - **ADM** is where the most time goes: its pull requests take 46 to 48 minutes. Its Node and Rust parts are prepared alongside the first slice. Its 35-minute cluster test runs on pull requests under `node --test`, so it is recorded and skipped like any other. When all of it has passed on that code, `dejavu check` skips setting up the cluster too.
 
-The first slice is saving and looking up results, both logins, `dejavu run` for Go, the GitHub action and the rollout steps below. It works if a pull request whose commit already passed finishes in under two and a half minutes, even when main has moved. Vitest and Playwright come after ADM.
+The first slice is saving and looking up results, both logins, `dejavu run` for `go test`, the GitHub action and the rollout steps below. It works if a pull request whose commit already passed finishes in under two and a half minutes, even when main has moved. Vitest and Playwright come after ADM.
 
 ## 10. Existing work to reuse
 
