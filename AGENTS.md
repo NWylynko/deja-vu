@@ -18,11 +18,14 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
 - `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
+- `dev-image/`: the image agents work in, ADM's coding image with every tool the checks need. `smoke-test` runs the checks in it.
 - `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects.
 
 Change the contract and its cases together, and before the code that relies on them.
 
 ## Checks
+
+The dev image has everything these need, Blood and its packages included. In a workspace on it, skip `scripts/blood pkg fetch` and the installing below.
 
 With Node 24:
 
@@ -45,6 +48,15 @@ cd e2e && npm ci && npm test # about four minutes
 - The tests play all of the contract's cases. For quick tries, `scripts/blood build dejavu_service.main --dev -o build/dejavu-service` takes seconds. Test the normal build before you push.
 - With `DEJAVU_SERVICE_IMAGE` set to an image, `node --test contract.test.js` plays them against that image. Docker has to run on the same machine.
 
+To try a change to the dev image, commit it, then:
+
+```sh
+docker build -f dev-image/Dockerfile -t dejavu-dev-image .
+dev-image/smoke-test dejavu-dev-image # about seven minutes
+```
+
+`dev-image.yml` does the same on a pull request that changes what goes into the image, and publishes nothing. After the merge it publishes the image that passed as `ghcr.io/nwylynko/deja-vu-dev-image`, tagged `latest` and `sha-<commit>`. The image is public: never build it with a secret. The versions of Go, gitleaks and Postgres are also in the workflows, and a test in `e2e/` fails if they differ.
+
 To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`.
 
 Four checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
@@ -56,7 +68,7 @@ Four checks run on every pull request. Don't rename their jobs, because `main` c
 
 ## Writing Blood
 
-Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/` in the folder it is installed in (`~/.local/share/deja-vu/blood-0.0.20`).
+Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/` in the folder it is installed in (`/opt/deja-vu/blood-0.0.20` in the dev image, otherwise `~/.local/share/deja-vu/blood-0.0.20`).
 
 - **Never use Blood's own cryptography or TLS** to decide whether something is genuine. Signatures go to OpenSSL and HTTPS to curl. The one exception is Postgres's password login, in Blood's `pg` package, so keep that connection on a private network.
 - **Don't read a value in one argument and change it in another,** as in `f(p, g(mut p))`. Blood accepts it, and `f` can see the changed `p`. Use a `let` first.
