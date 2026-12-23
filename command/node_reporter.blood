@@ -1,0 +1,101 @@
+/// The reporter that `node --test` loads. It writes one JSON object per line, for `NodeLine`.
+///
+/// Node's own reports can't be taken as they are:
+/// - A file that calls `process.exit(0)` counts as passed, and its tests are missing without a word.
+///   So a file's results count only if Node also sent the file's own summary, with as many tests.
+/// - Tests that were left out are reported as passed. Only `passed_on_attempt` tells them apart.
+/// - Node finds the tests to leave out by their place alone. If another test is there now, it was left
+///   out by mistake, and `doubt` makes the command run everything again.
+///
+/// A test at the top of a file is one result, with everything inside it.
+namespace dejavu
+
+pub const NODE_REPORTER: str = r#"
+import { readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
+
+const cwd = process.cwd();
+const line = (fields) => JSON.stringify(fields) + "\n";
+const short = (file) => relative(cwd, file);
+
+const flag = "--test-rerun-failures=";
+const rerunFile = process.execArgv.find((arg) => arg.startsWith(flag))?.slice(flag.length);
+// The tests we asked Node to leave out: key to full name.
+const leftOut = rerunFile ? JSON.parse(readFileSync(rerunFile, "utf8"))[0] : {};
+
+export default async function* (events) {
+  const files = new Map();
+  let tests = [];
+  for await (const { type, data } of events) {
+    // Node reports each file like a test at its first character.
+    const isFile = data?.nesting === 0 && data.line === 1 && data.column === 1 && data.file === resolve(data.name);
+    if (isFile) {
+      if (type === "test:enqueue") files.set(data.file, {});
+      if (type !== "test:complete") continue;
+      const { passed, error } = data.details;
+      files.get(data.file).closed = passed || error?.failureType === "subtestsFailed" ? "well" : "badly";
+    } else if (type === "test:pass" || type === "test:fail") {
+      tests.push({ ...data, passed: type === "test:pass" });
+      continue;
+    } else if (type === "test:summary" && data.file) {
+      // Before them can be tests of a file that ended without a summary.
+      const own = data.counts.tests + data.counts.suites;
+      files.get(data.file).summary = { own, tests: tests.slice(Math.max(0, tests.length - own)) };
+      tests = [];
+    } else {
+      continue;
+    }
+    const file = files.get(data.file);
+    if (file.closed && file.summary) {
+      yield* results(data.file, file);
+      files.delete(data.file);
+    }
+  }
+  for (const [path, { closed }] of files) yield* unfinished(path, closed);
+  yield line({ end: true });
+}
+
+function* unfinished(path, closed) {
+  const name = short(path);
+  if (closed) yield line({ ran: 1 });
+  if (closed === "badly") yield line({ gap: `${name} failed without naming a test` });
+  else yield line({ gap: `${name} ended without saying what its tests did` });
+  if (Object.keys(leftOut).some((key) => key.startsWith(name + ":"))) yield line({ doubt: `${name} left out tests and didn't reach its end` });
+}
+
+function* results(path, { closed, summary: { own, tests } }) {
+  if (closed === "badly" || tests.length !== own) return yield* unfinished(path, closed);
+  // Node numbers the tests at one place in the order they were made. For tests inside others that can
+  // differ from the order they are reported in, so a place that has both kinds is never recorded.
+  const place = (test) => `${short(test.file)}:${test.line}:${test.column}`;
+  const inside = new Set(tests.filter((test) => test.nesting > 0).map(place));
+  const seen = new Map();
+  let notRunInside = false;
+  for (const test of tests) {
+    const at = place(test);
+    const number = seen.get(at) ?? 0;
+    seen.set(at, number + 1);
+    const key = number === 0 ? at : `${at}:(${number})`;
+    const name = `${key} ${test.name}`;
+    const notRun = test.skip !== undefined || test.todo !== undefined;
+    const wasLeftOut = test.details.passed_on_attempt !== undefined;
+    if (test.nesting > 0) {
+      if (wasLeftOut) yield line({ doubt: `${name} was left out by mistake` });
+      notRunInside ||= notRun;
+      continue;
+    }
+    const partly = notRunInside;
+    notRunInside = false;
+    if (wasLeftOut) {
+      if (test.file !== path || leftOut[key]?.name !== test.name) yield line({ doubt: `${name} was left out, but another test had passed there` });
+      continue;
+    }
+    if (test.skip === undefined) yield line({ ran: 1 });
+    if (notRun) yield line({ gap: `${name} was skipped or is to do` });
+    else if (partly && test.passed) yield line({ gap: `a part of ${name} was skipped or is to do` });
+    else if (test.file !== path || inside.has(at)) yield line({ gap: `${name} can't be told apart from other tests` });
+    else if (/cancelled/.test(test.details.error?.failureType)) yield line({ gap: `${name} was cancelled` });
+    else yield line({ name, outcome: test.passed ? "passed" : "failed", milliseconds: Math.max(0, Math.round(test.details.duration_ms)) });
+  }
+}
+"#

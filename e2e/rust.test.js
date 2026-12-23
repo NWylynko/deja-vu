@@ -1,0 +1,146 @@
+// `dejavu run` around Rust's tests: `cargo test` becomes cargo-nextest and `cargo test --doc`.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { outcomes, startWorld, until } from "./project.js";
+
+let world;
+before(async () => { world = await startWorld(); });
+after(() => world.stop());
+
+const language = `rust@${execFileSync("rustc", ["--version"], { encoding: "utf8" }).split(" ")[1]}`;
+const command = ["cargo", "test"];
+const manifest = `[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2024"\n`;
+const mark = (name) => `{ use std::io::Write; std::fs::OpenOptions::new().append(true).create(true).open(std::env::var("MARKS").unwrap()).unwrap().write_all(b"${name}\\n").unwrap(); }`;
+const rustTest = (name, body = "", attributes = "") => `#[test] ${attributes} fn ${name}() { ${mark(name)} ${body} }\n`;
+const outside = `std::path::Path::new(&std::env::var("OUTSIDE").unwrap_or_default()).exists()`;
+const project = (files, suite = { command, language }) => world.project({ "Cargo.toml": manifest, ".gitignore": "target\nCargo.lock\n", ...files }, { unit: suite });
+const run = (at, more = {}) => world.run(at, { command, ...more });
+
+test("Rust: passes are saved by binary and test, and the next run runs nothing", async () => {
+  const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}`, "tests/cart.rs": rustTest("adds") + `mod inner { ${rustTest("removes")} }\n` });
+  const { env } = await world.login();
+  const first = await run(at, { env });
+  assert.deepEqual([first.status, first.ran], [0, ["adds", "adds", "removes"]], first.output);
+  assert.deepEqual([outcomes(world.saved.at(-1)), world.saved.at(-1).completion, world.saved.at(-1).environment.language], [
+    { "shop::bin/shop adds": "passed", "shop::cart adds": "passed", "shop::cart inner::removes": "passed" }, "complete", language,
+  ]);
+  const second = await run(at, { env });
+  assert.deepEqual([second.status, second.ran], [0, []], second.output);
+  assert.equal((await world.check(at, { env })).stdout, "passed\n");
+});
+
+test("Rust: only what passed is left out, in its own binary; a failure stops the next run until a rerun", async () => {
+  const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}`, "tests/cart.rs": rustTest("adds", `if ${outside} { panic!("wrong total") }`) + rustTest("removes") });
+  const { env: login } = await world.login();
+  const env = { ...login, OUTSIDE: `${at.path}.outside` };
+  writeFileSync(env.OUTSIDE, "");
+  const first = await run(at, { env });
+  assert.deepEqual([first.status, first.ran, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [100, ["adds", "adds", "removes"], { "shop::bin/shop adds": "passed", "shop::cart adds": "failed", "shop::cart removes": "passed" }, "complete"], first.output);
+  assert.match(first.output, /wrong total/);
+  const stopped = await run(at, { env });
+  assert.deepEqual([stopped.status, stopped.ran], [1, []], stopped.output);
+  assert.match(stopped.output, /shop::cart adds already failed/);
+  assert.equal((await run(at, { env, options: ["--rerun"] })).status, 100);
+  rmSync(env.OUTSIDE);
+  const rerun = await run(at, { env, options: ["--rerun"] });
+  assert.deepEqual([rerun.status, rerun.ran, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [0, ["adds"], { "shop::cart adds": "passed" }, "complete"], rerun.output);
+  assert.equal((await world.check(at, { env })).stdout, "passed\n");
+});
+
+test("Rust: doc tests always run, so a suite with one is never complete, and a failing one fails", async () => {
+  const lib = (total) => `/// \`\`\`\n/// assert_eq!(shop::add(1, 2), ${total});\n/// \`\`\`\npub fn add(a: i32, b: i32) -> i32 { a + b }\n${rustTest("adds")}`;
+  const good = project({ "src/lib.rs": lib(3) });
+  const { env } = await world.login();
+  for (const ran of [["adds"], []]) {
+    const { status, output, ran: marks } = await run(good, { env });
+    assert.deepEqual([status, marks, world.saved.at(-1).completion], [0, ran, "incomplete"], output);
+    assert.match(output, /running 1 test\n/);
+  }
+  const bad = project({ "src/lib.rs": lib(4) });
+  const login = await world.login();
+  for (let i = 0; i < 2; i++) {
+    const { status, output } = await run(bad, login);
+    assert.notEqual(status, 0, output);
+    assert.equal((await world.check(bad, login)).stdout, "run\n");
+  }
+  const none = project({ "src/lib.rs": rustTest("adds") });
+  assert.equal((await run(none, await world.login())).status, 0);
+  assert.equal(world.saved.at(-1).completion, "complete", "without doc tests, nothing is missing");
+});
+
+test("Rust: ignored tests, tests that end the process and tests that pass on a retry are never recorded", async () => {
+  const flaky = `if !${outside} { std::fs::write(std::env::var("OUTSIDE").unwrap(), "").unwrap(); panic!("first time") }`;
+  const at = project({
+    "tests/cart.rs": rustTest("adds") + rustTest("later", "", "#[ignore]") + rustTest("exits", "std::process::exit(0);") + rustTest("flaky", flaky),
+    "src/main.rs": "fn main() {}\n", ".config/nextest.toml": "[profile.default]\nretries = 2\n",
+  });
+  const { env: login } = await world.login();
+  const env = { ...login, OUTSIDE: `${at.path}.outside` };
+  const first = await run(at, { env });
+  assert.equal(first.status, 0, first.output);
+  assert.deepEqual([outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [{ "shop::cart adds": "passed" }, "incomplete"], first.output);
+  rmSync(env.OUTSIDE);
+  const second = await run(at, { env });
+  assert.deepEqual(second.ran, ["exits", "flaky", "flaky"], second.output);
+});
+
+test("Rust: tests that the project's nextest settings leave out are missed", async () => {
+  const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}${rustTest("slow")}`, ".config/nextest.toml": `[profile.default]\ndefault-filter = "not test(slow)"\n` });
+  const { env } = await world.login();
+  const { status, ran, output } = await run(at, { env });
+  assert.deepEqual([status, ran, world.saved.at(-1).completion], [0, ["adds"], "incomplete"], output);
+  assert.match(output, /slow/);
+});
+
+test("Rust: code that doesn't compile fails and records nothing", async () => {
+  const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}`, "tests/cart.rs": rustTest("removes", "undefined();") });
+  const { env } = await world.login();
+  const before = world.saved.length;
+  for (let i = 0; i < 2; i++) assert.notEqual((await run(at, { env })).status, 0);
+  assert.equal(world.saved.length, before);
+});
+
+test("Rust: test programs that nextest can't read run plainly", async () => {
+  const at = project({ "Cargo.toml": `${manifest}[[test]]\nname = "own"\nharness = false\n`, "src/main.rs": "fn main() {}\n", "tests/own.rs": `fn main() { assert_eq!(std::env::args().count(), 1, "no flags"); ${mark("own")} }\n` });
+  const before = world.saved.length;
+  const { status, ran, output } = await run(at, await world.login());
+  assert.deepEqual([status, ran], [0, ["own"]], output);
+  assert.match(output, /nothing is recorded/);
+  assert.equal(world.saved.length, before);
+});
+
+test("Rust: other flags, build settings from outside or no nextest mean a plain run", async () => {
+  const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}${rustTest("removes")}` });
+  const { env } = await world.login();
+  assert.equal((await run(at, { env })).status, 0);
+  const before = world.saved.length;
+  const cargo = execFileSync("sh", ["-c", "dirname $(command -v cargo-nextest)"], { encoding: "utf8" }).trim();
+  for (const [says, more] of [
+    [/isn't a flag/, { command: [...command, "--", "--test-threads=1"] }],
+    [/`adds` /, { command: [...command, "adds"], ran: ["adds"] }],
+    [/dejavu\.json/, { command: [...command, "--release"] }],
+    [/RUSTFLAGS/, { env: { ...env, RUSTFLAGS: "--cfg other" } }],
+    [/NEXTEST_RETRIES/, { env: { ...env, NEXTEST_RETRIES: "3" } }],
+  ]) {
+    const { status, output, ran } = await run(at, { env, ...more });
+    assert.deepEqual([status, ran], [0, more.ran ?? ["adds", "removes"]], output);
+    assert.match(output, says);
+  }
+  assert.equal(world.saved.length, before);
+  assert.ok(existsSync(`${cargo}/cargo-nextest`));
+  const linted = await run(at, { env: { ...env, RUSTFLAGS: "-D warnings" } });
+  assert.deepEqual([linted.status, linted.ran], [0, []], "warnings as errors don't change a test");
+});
+
+test("Rust: an interrupted run records no failure", async () => {
+  const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}${rustTest("waits", "std::thread::sleep(std::time::Duration::from_secs(3600));")}` });
+  const before = world.saved.length;
+  const { status, output } = await run(at, { ...(await world.login()), during: async (script) => {
+    await until(() => existsSync(at.marks) && world.seen(at).includes("waits"));
+    script.kill("SIGTERM");
+  } });
+  assert.equal(status, 130, output);
+  for (const saved of world.saved.slice(before)) assert.deepEqual([saved.completion, Object.values(outcomes(saved)).includes("failed")], ["interrupted", false]);
+});

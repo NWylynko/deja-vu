@@ -11,8 +11,8 @@ pub fn WholeCommand.name(command: WholeCommand) -> str {
 }
 
 pub fn WholeCommand.plan(command: WholeCommand, passed: Vec<str>) -> Plan {
-    if passed.contains(command.name()) { return Plan { commands: [], left_out: 1 } }
-    Plan { commands: [command.argv.clone()], left_out: 0 }
+    if passed.contains(command.name()) { return Plan { commands: [], left_out: [command.name()] } }
+    Plan { commands: [command.argv.clone()], left_out: [] }
 }
 
 pub fn WholeCommand.finish(command: WholeCommand, exit: std.sys.Exit, milliseconds: u64, mut report: RunReport) {

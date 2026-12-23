@@ -55,8 +55,9 @@ priv fn Service.token(service: Service) -> str needs { std.sys.Process } fails {
     }
 }
 
-/// One lookup, five seconds at most, no retry.
-pub fn Service.look_up(service: Service, at: SameCode) -> Answer needs { std.sys.Process } fails { NoAnswer } {
+/// One lookup, five seconds at most, no retry. Passes older than `max_age_hours` don't count, but
+/// failures do.
+pub fn Service.look_up(service: Service, at: SameCode, max_age_hours: Option<u64>) -> Answer needs { std.sys.Process } fails { NoAnswer } {
     let token = service.token()?
     let url = "${service.url}/v1/results"
     let separator = "?"
@@ -70,10 +71,10 @@ pub fn Service.look_up(service: Service, at: SameCode) -> Answer needs { std.sys
     let body = curl_fetch.get(url, .Some(token), 5, 64_000_000) catch {
         curl_fetch.Failed { reason } => fail NoAnswer { reason },
     }
-    read_answer(body) catch { std.json.Bad { .. } => fail NoAnswer { reason: "it isn't an answer from Déjà vu" } }
+    read_answer(body, max_age_hours) catch { _ => fail NoAnswer { reason: "it isn't an answer from Déjà vu" } }
 }
 
-priv fn read_answer(body: str) -> Answer fails { std.json.Bad } {
+priv fn read_answer(body: str, max_age_hours: Option<u64>) -> Answer fails { std.json.Bad, std.Malformed } {
     let top = std.json.Cursor.new(body)
     let results = top.field("results")?
     let answer = Answer { complete: top.field("complete")?.as_bool()? }
@@ -86,6 +87,15 @@ priv fn read_answer(body: str) -> Answer fails { std.json.Bad } {
                 answer.complete = false
                 continue
             },
+        }
+        if outcome == .Passed && max_age_hours is .Some(hours) {
+            // Both times come from the service's clock.
+            let now = std.time.parse_rfc3339(top.field("now")?.as_str()?)?
+            let recorded = std.time.parse_rfc3339(item.field("recordedAt")?.as_str()?)?
+            if (now.ns - recorded.ns) / 3_600_000_000_000 >= std.num.min(hours, 1_000_000).to_i64() {
+                answer.complete = false
+                continue
+            }
         }
         answer.tests.push(Known {
             name: item.field("name")?.as_str()?, outcome,

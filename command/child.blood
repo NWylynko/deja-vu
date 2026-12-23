@@ -38,6 +38,14 @@ priv fn capture(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.s
     done
 }
 
+/// A new folder outside the code, for what a framework needs while it runs. Tests can see it.
+pub fn new_folder() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } { output_of(["mktemp", "-d"])?.trim() }
+
+pub fn remove_folder(folder: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    // It is a temporary folder, so one that stays behind does no harm.
+    let _ = output_of(["rm", "-rf", folder.clone()]) catch { Doubt { .. } => "" }
+}
+
 /// Tells `scripts/dejavu` that we are waiting for this process, not hanging.
 pub fn report_child(child: std.sys.IoChild) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     write_report("child", "${child.pid()}\n")?

@@ -7,6 +7,7 @@ pub struct RunOptions { suite: str = "", rerun: bool = false, no_skip: bool = fa
 priv struct Job {
     service: Service,
     at: SameCode,
+    max_age_hours: Option<u64>,
     framework: Framework,
     /// It is the suite's own command, not a part of it.
     whole_suite: bool,
@@ -22,7 +23,7 @@ pub fn run(options: RunOptions) -> u8
             return run_plainly(options.argv)?
         },
     }
-    let answer = job.service.look_up(job.at) catch {
+    let answer = job.service.look_up(job.at, job.max_age_hours) catch {
         NoAnswer { reason } => {
             say("no answer from ${job.service.url}, so every test runs: $reason")
             Answer {}
@@ -42,8 +43,8 @@ pub fn run(options: RunOptions) -> u8
         return finish(Verdict { exit: 0, ran: 0, skipped: answer.tests.len() })?
     }
     let passes: Vec<str> = if options.no_skip { [] } else { answer.passes() }
-    let plan = job.framework.plan(passes, again)
-    if plan.left_out > 0 { say("leaving out ${plan.left_out} tests that passed on this code") }
+    let plan = job.framework.plan(passes, again)?
+    if plan.left_out.len() > 0 { say("leaving out ${plan.left_out.len()} tests that passed on this code") }
 
     let report = RunReport {}
     let exit: u8 = 0
@@ -56,12 +57,17 @@ pub fn run(options: RunOptions) -> u8
     }
     let took = (std.sys.Clock.now() - started) / 1_000_000
     if plan.commands.len() > 0 {
-        let left = job.framework.finish(last, took, mut report)
+        let left = job.framework.finish(last, took, plan.left_out, mut report)
         std.sys.Stdio.write_out(left)?
+    }
+    if report.doubt.len() > 0 && !was_stopped(last)? {
+        say("${report.doubt}.")
+        say("Every test runs again, and nothing is recorded.")
+        return run_plainly(options.argv)?
     }
     if exit == 0 && report.broke { exit = 1 }
     save(job, report, last, again)?
-    finish(Verdict { exit, ran: report.ran, skipped: plan.left_out })?
+    finish(Verdict { exit, ran: report.ran, skipped: plan.left_out.len() })?
 }
 
 priv fn finish(v: Verdict) -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
@@ -75,9 +81,9 @@ priv fn prepare(options: RunOptions) -> Job needs { std.sys.Process, std.sys.Env
     let suite = find_suite(read_suites()?, options.suite)?
     let folder = current_folder()?
     if folder != suite.folder { fail Doubt { reason: "suite `${suite.name}` runs in `/${suite.folder}`, not in `/$folder`" } }
-    let framework = Framework.parse(options.argv)?
+    let framework = suite.framework(options.argv)?
     let whole_suite = options.argv == suite.command
-    if !whole_suite && !framework.is_part_of(Framework.parse(suite.command)?) {
+    if !whole_suite && !framework.is_part_of(suite.framework(suite.command)?) {
         fail Doubt { reason: "this isn't the command that dejavu.json has for suite `${suite.name}`, which is `${std.text.join(suite.command, " ")}`" }
     }
     let environment = framework.environment(suite.language.split("@")[0])?
@@ -86,7 +92,7 @@ priv fn prepare(options: RunOptions) -> Job needs { std.sys.Process, std.sys.Env
     }
     let code = committed_code()?
     let ready = framework.prepared()?
-    Job { service, at: SameCode { code, suite: suite.name.clone(), environment }, framework: ready, whole_suite }
+    Job { service, at: SameCode { code, suite: suite.name.clone(), environment }, max_age_hours: suite.max_age_hours, framework: ready, whole_suite }
 }
 
 /// Exactly the command as typed. Its result counts as one test.

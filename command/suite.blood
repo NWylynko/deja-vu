@@ -2,7 +2,13 @@
 /// a suite is always the same command.
 namespace dejavu
 
-pub struct Suite { name: str, command: Vec<str>, language: str, folder: str }
+pub struct Suite { name: str, command: Vec<str>, language: str, folder: str, one_result: bool, max_age_hours: Option<u64> }
+
+/// How to run a command of this suite.
+pub fn Suite.framework(suite: Suite, argv: Vec<str>) -> Framework fails { Doubt } {
+    if suite.one_result { return .Whole { command: WholeCommand { argv: argv.clone() } } }
+    Framework.parse(argv)?
+}
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
@@ -18,6 +24,11 @@ priv struct SuiteEntry {
     language: str,
     /// Where the command runs. Left out, it is the top of the repository.
     folder: str = "",
+    /// Records the command as one result, although dejavu could tell its tests apart. For tests that
+    /// need the ones before them.
+    one_result: bool = false,
+    /// Passes older than this don't count. For tests that depend on more than the code.
+    max_age_hours: Option<u64> = .None,
 }
 
 /// All suites, in the file's order.
@@ -34,7 +45,8 @@ pub fn read_suites() -> Vec<Suite> needs { std.sys.Process, std.sys.Env, std.sys
         if !is_suite_name(name) { fail Doubt { reason: "dejavu.json: `$name` can't be a suite's name" } }
         if entry.command.len() == 0 || entry.command[0].len() == 0 { fail Doubt { reason: "dejavu.json: suite `$name` has no command" } }
         if entry.language.split("@").len() != 2 { fail Doubt { reason: "dejavu.json: the language of suite `$name` must look like go@1.27.5" } }
-        suites.push(Suite { name, command: entry.command.clone(), language: entry.language.clone(), folder: entry.folder.clone() })
+        if entry.max_age_hours is .Some(0) { fail Doubt { reason: "dejavu.json: max_age_hours of suite `$name` must be above 0" } }
+        suites.push(Suite { name, command: entry.command.clone(), language: entry.language.clone(), folder: entry.folder.clone(), one_result: entry.one_result, max_age_hours: entry.max_age_hours })
     }
     // A name given twice leaves one entry behind, and we can't tell which was meant.
     if suites.len() != count_entries(text)? { fail Doubt { reason: "dejavu.json: a suite is there twice" } }

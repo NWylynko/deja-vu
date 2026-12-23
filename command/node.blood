@@ -1,0 +1,151 @@
+/// `node --test`: which tests to leave out, and what the rest did. Leaving out is Node's own
+/// `--test-rerun-failures`, with a file that we write.
+namespace dejavu
+
+pub struct NodeTest {
+    flags: Vec<str>,
+    patterns: Vec<str>,
+    /// The files that the patterns mean.
+    files: Vec<str> = [],
+    /// A new folder for the reporter, its report and the tests to leave out.
+    folder: str = "",
+}
+
+/// Reads the flags we understand. All are written as `--name=value`, however they were typed.
+pub fn NodeTest.parse(argv: Vec<str>) -> NodeTest fails { Doubt } {
+    let node = NodeTest { flags: [], patterns: [] }
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            node.patterns.push(arg)
+            continue
+        }
+        // After a file, Node gives everything to the tests.
+        if node.patterns.len() > 0 { fail Doubt { reason: "`$arg` comes after the test files" } }
+        if arg == "--test" { continue }
+        let flag = if arg.starts_with("-r=") || arg == "-r" { arg.replace("-r", "--require") } else { arg.clone() }
+        let with_value: Vec<str> = ["--import", "--require", "--test-concurrency", "--test-timeout"]
+        if with_value.contains(flag) && i < argv.len() {
+            flag = "$flag=${argv[i]}"
+            i += 1
+        }
+        if !is_known_node_flag(flag) { fail Doubt { reason: "`$arg` isn't a flag dejavu knows" } }
+        node.flags.push(flag)
+    }
+    node
+}
+
+/// Flags that leave every test in, and run each once.
+priv fn is_known_node_flag(flag: str) -> bool {
+    if flag == "--no-warnings" || flag == "--enable-source-maps" { return true }
+    for start in ["--import=", "--require=", "--test-concurrency=", "--test-timeout="] { if flag.starts_with(start) { return true } }
+    false
+}
+
+/// The same flags. Which files it has doesn't matter, because a test's name starts with its file.
+/// Without any, Node looks for test files itself, which can be more than the suite's.
+pub fn NodeTest.is_part_of(mine: NodeTest, suite: NodeTest) -> bool {
+    std.text.join(mine.flags, "\n") == std.text.join(suite.flags, "\n") && mine.patterns.len() > 0
+}
+
+/// Fails if the environment holds flags that can change what the tests do.
+pub fn check_node_options() needs { std.sys.Env } fails { Doubt } {
+    for flag in (std.sys.Env.var("NODE_OPTIONS") ?? "").split(" ") {
+        let harmless = flag.len() == 0 || flag == "--no-warnings" || flag == "--enable-source-maps" || flag.starts_with("--max-old-space-size=")
+        if !harmless { fail Doubt { reason: "NODE_OPTIONS has `$flag`, which can change what the tests do" } }
+    }
+    // Node runs no test files inside a test.
+    if std.sys.Env.var("NODE_TEST_CONTEXT") is .Some(_) { fail Doubt { reason: "this runs inside a Node test (NODE_TEST_CONTEXT is set)" } }
+}
+
+pub fn NodeTest.environment() -> Environment needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    check_node_options()?
+    Environment { language: installed_version("node")?, ..this_machine()? }
+}
+
+priv const LIST_FILES: str = "const { globSync } = require('node:fs'); const { relative } = require('node:path'); for (const file of globSync(process.argv.slice(1))) console.log(relative('', file))"
+
+pub fn NodeTest.prepared(node: NodeTest) -> NodeTest needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let files: Vec<str> = []
+    if node.patterns.len() > 0 {
+        let argv: Vec<str> = ["node", "-e", LIST_FILES, "--"]
+        argv.append_cloned(node.patterns)
+        files = output_of(argv)?.lines()
+    }
+    NodeTest { files, folder: new_folder()?, ..node.clone() }
+}
+
+pub fn NodeTest.runs(node: NodeTest, name: str) -> bool {
+    for file in node.files { if name.starts_with("$file:") { return true } }
+    false
+}
+
+pub fn NodeTest.plan(node: NodeTest, passed: Vec<str>) -> Plan needs { std.sys.Fs } fails { std.sys.IoError } {
+    let argv: Vec<str> = [
+        "node", "--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
+        "--test-reporter=${node.folder}/reporter.mjs", "--test-reporter-destination=${node.folder}/report",
+    ]
+    std.sys.write_text("${node.folder}/reporter.mjs", NODE_REPORTER)?
+    let left_out: Vec<str> = []
+    let entries: Vec<str> = []
+    for name in passed {
+        let end = end_of_key(name)
+        if end == 0 { continue }
+        entries.push("${json_text(name[..end])}:{\"name\":${json_text(name[end + 1..])},\"children\":[],\"passed_on_attempt\":0,\"duration_ms\":0}")
+        left_out.push(name.clone())
+    }
+    if entries.len() > 0 {
+        std.sys.write_text("${node.folder}/passed.json", "[{${std.text.join(entries, ",")}}]")?
+        argv.push("--test-rerun-failures=${node.folder}/passed.json")
+    }
+    argv.append_cloned(node.flags)
+    argv.append_cloned(node.patterns)
+    Plan { commands: [argv], left_out }
+}
+
+/// Where Node's own key ends in `cart.test.mjs:5:1:(2) the title`, or 0 if there is none. If a file's
+/// name looks like a key itself, Node finds no such test, and nothing is left out.
+priv fn end_of_key(name: str) -> u64 {
+    for i in 0..name.len() {
+        if name.byte(i) != ' ' { continue }
+        let key = name[..i].clone()
+        let parts = key.split(":")
+        let last = parts.len() - 1
+        if last > 2 && parts[last].starts_with("(") { last -= 1 }
+        if last >= 2 && is_number(parts[last]) && is_number(parts[last - 1]) { return i }
+    }
+    0
+}
+
+priv fn is_number(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    text.len() > 0
+}
+
+@derive(std.Json)
+priv struct NodeLine {
+    name: str = "", outcome: str = "", milliseconds: u64 = 0,
+    ran: u64 = 0, gap: str = "", doubt: str = "", end: bool = false,
+}
+
+pub fn NodeTest.finish(node: NodeTest, mut report: RunReport) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${node.folder}/report") catch { _ => "" }
+    remove_folder(node.folder)
+    let ended = false
+    for line in text.lines() {
+        // Only a run that was stopped leaves half a line.
+        let said = std.json.decode<NodeLine>(line) catch { std.json.Bad { .. } => break }
+        report.ran += said.ran
+        if said.gap.len() > 0 { report.gaps.push(said.gap.clone()) }
+        if said.doubt.len() > 0 { report.doubt = said.doubt.clone() }
+        if said.end { ended = true }
+        if said.outcome == "failed" { report.broke = true }
+        if said.outcome == "passed" || said.outcome == "failed" {
+            let outcome: Outcome = if said.outcome == "passed" { .Passed } else { .Failed }
+            report.results.push(TestResult { name: said.name.clone(), outcome, milliseconds: said.milliseconds })
+        }
+    }
+    if !ended { report.gaps.push("Node didn't reach the end") }
+}
