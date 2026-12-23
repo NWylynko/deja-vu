@@ -1,7 +1,8 @@
 // `dejavu run` around Rust's tests: `cargo test` becomes cargo-nextest and `cargo test --doc`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { outcomes, startWorld, until } from "./project.js";
 
@@ -116,20 +117,23 @@ test("Rust: other flags, build settings from outside or no nextest mean a plain 
   const { env } = await world.login();
   assert.equal((await run(at, { env })).status, 0);
   const before = world.saved.length;
-  const cargo = execFileSync("sh", ["-c", "dirname $(command -v cargo-nextest)"], { encoding: "utf8" }).trim();
+  // Cargo also looks for nextest in its own home.
+  const bare = join(world.folder, "no-nextest");
+  mkdirSync(bare);
+  for (const program of ["cargo", "rustc"]) symlinkSync(execFileSync("sh", ["-c", `command -v ${program}`], { encoding: "utf8" }).trim(), join(bare, program));
   for (const [says, more] of [
     [/isn't a flag/, { command: [...command, "--", "--test-threads=1"] }],
     [/`adds` /, { command: [...command, "adds"], ran: ["adds"] }],
     [/dejavu\.json/, { command: [...command, "--release"] }],
     [/RUSTFLAGS/, { env: { ...env, RUSTFLAGS: "--cfg other" } }],
     [/NEXTEST_RETRIES/, { env: { ...env, NEXTEST_RETRIES: "3" } }],
+    [/cargo-nextest isn't installed/, { env: { ...env, PATH: `${world.realTool}:${bare}:/usr/bin:/bin`, CARGO_HOME: join(world.folder, "cargo-home") } }],
   ]) {
     const { status, output, ran } = await run(at, { env, ...more });
     assert.deepEqual([status, ran], [0, more.ran ?? ["adds", "removes"]], output);
     assert.match(output, says);
   }
   assert.equal(world.saved.length, before);
-  assert.ok(existsSync(`${cargo}/cargo-nextest`));
   const linted = await run(at, { env: { ...env, RUSTFLAGS: "-D warnings" } });
   assert.deepEqual([linted.status, linted.ran], [0, []], "warnings as errors don't change a test");
 });
