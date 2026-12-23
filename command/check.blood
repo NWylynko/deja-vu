@@ -35,7 +35,7 @@ priv fn check_suites(names: Vec<str>) -> str
     let machine = this_machine()?
     let word = "passed"
     for suite in chosen {
-        let answer = service.look_up(claimed(suite, code, machine))?
+        let answer = service.look_up(claimed(suite, code, machine), suite.max_age_hours)?
         let failures = answer.failures()
         if failures.len() > 0 && !is_new_attempt() {
             say_failures(failures)
@@ -71,7 +71,7 @@ pub fn status(names: Vec<str>) -> u8
         let code = committed_code()?
         let machine = this_machine()?
         for suite in chosen {
-            let answer = service.look_up(claimed(suite, code, machine))?
+            let answer = service.look_up(claimed(suite, code, machine), suite.max_age_hours)?
             std.sys.Stdio.write_out(status_of_suite(suite, answer))?
         }
         0
@@ -99,7 +99,7 @@ priv fn status_of_suite(suite: Suite, answer: Answer) -> str
     }
     if !answer.complete {
         // Only the framework knows the names of tests that have no result.
-        let names = try { Framework.parse(suite.command)?.list()? } catch {
+        let names = try { suite.framework(suite.command)?.list()? } catch {
             Doubt { reason } => {
                 lines.push("missing  some tests, but not which: $reason")
                 []

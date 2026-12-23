@@ -70,7 +70,7 @@ pub fn GoTest.runs(go: GoTest, name: str) -> bool { go.packages.contains(package
 /// of a command, and one for all the others.
 pub fn GoTest.plan(go: GoTest, passed: Vec<str>, fresh: bool) -> Plan {
     let names: Map<str, str> = Map.new()
-    let left_out: u64 = 0
+    let left_out: Vec<str> = []
     for recorded in passed {
         let parts = recorded.split(" ")
         if parts.len() != 2 || !go.packages.contains(parts[0]) || !is_go_name(parts[1]) { continue }
@@ -79,7 +79,7 @@ pub fn GoTest.plan(go: GoTest, passed: Vec<str>, fresh: bool) -> Plan {
         if earlier.len() + parts[1].len() < 100_000 {
             if earlier.len() > 0 { earlier.push("|") }
             earlier.push(parts[1])
-            left_out += 1
+            left_out.push(recorded.clone())
         }
         names.insert(parts[0].clone(), earlier)
     }

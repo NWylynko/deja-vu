@@ -17,7 +17,7 @@ It is a small HTTP service on Postgres and one command-line tool, both written i
 | Vitest 5.1.2 | Custom reporter | `--exclude` for whole files, `ctx.skip()` in a setup file for single tests | Loading files, `beforeAll` |
 | Playwright 1.66.1 | JSON reporter | `--test-list-invert`, a file of names | `globalSetup`, `webServer` |
 
-- **Rust needs cargo-nextest,** which runs each test in its own process. All 226 Rust tests in agentic-dev-machines (ADM) pass under it. It leaves out doc tests, so `cargo test --doc` always runs those.
+- **Rust needs cargo-nextest,** which runs each test in its own process. All 226 Rust tests in agentic-dev-machines (ADM) pass under it. It leaves out doc tests, so `cargo test --doc` always runs those. For a suite `cargo test`, `dejavu` runs both.
 - **Vitest needs one line in the repository's config,** because a setup file can't be given on the command line.
 - **Playwright `serial` groups** are skipped whole or not at all: skipping the first test broke the second.
 
@@ -27,7 +27,7 @@ It is a small HTTP service on Postgres and one command-line tool, both written i
 
 - **Go:** package and top-level test. Subtests count as part of it.
 - **Rust:** test binary and test path.
-- **Node:** file, line, column and a counter for loops, which is Node's own key. The readable name is kept too.
+- **Node:** file, line, column and a counter for loops, which is Node's own key, then the readable name. As in Go, a test at the top of a file or a `describe` there counts with everything inside it. Tests that come from another file, such as a shared helper, can't be told apart safely, so they always run.
 - **Vitest and Playwright:** project, file and full title, which includes parameters.
 
 Passes never carry over to different code, so a line number is safe. A test with no recorded pass runs, and so do two tests that share a name.
@@ -53,6 +53,10 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **With other flags,** such as `-short` or `-race`, the tests run plainly and nothing is looked up or recorded. The same goes for flags in `GOFLAGS` that could change a test. Give such a command a suite of its own.
   - **The language version is a claim.** `dejavu run` compares it with what the installed tool reports. If they differ, the tests run plainly and nothing is recorded.
   - **`folder`** is optional, for a suite that doesn't run at the top of the repository.
+  - **`"one_result": true`** records the command as one result, although `dejavu` could tell its tests apart. It is for tests that need the ones before them. Only the command's exit status counts then, so a skipped test inside it goes unnoticed.
+  - **`"max_age_hours": 24`** is for tests that depend on more than the code. An older pass doesn't count, for `run` or `check`. An older failure still does.
+  - **Settings from outside,** such as `NODE_OPTIONS`, `RUSTFLAGS` or `NEXTEST_*`, are treated like `GOFLAGS`.
+  - **The version of cargo-nextest** isn't compared. It only starts the tests; the code and Rust's version decide what they are.
   - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
 - The image and other installed tools are not compared. A workspace never matches a GitHub runner exactly, so nothing would ever be skipped.
 
@@ -71,6 +75,10 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **Running a commit again** is for failures that weren't the code's fault. In CI, use GitHub's "Re-run jobs" button: `dejavu` sees a run attempt above 1. In a workspace, use `dejavu run --rerun`. Both run the failed tests again and still skip the passes, and the new result replaces the old ones. An empty commit doesn't help: the code is the same.
 - **Interrupted:** only passes are saved, since stopping a run can cause failures. The rest run next time. A run that breaks without naming a test, such as a compile error, records no failure.
 - **A package that breaks without naming a test** records none of its tests, not even the passes. Any of them could be the cause, and leaving it out next time would hide the problem.
+- **A Node test file counts only if it reached its end.** After `process.exit(0)`, Node calls the whole file passed and leaves out its tests without a word. Nothing of that file is recorded, and the suite isn't complete. The same goes for a file without any `node:test` tests. A Rust test that ends its process is noticed too.
+- **If Node leaves out the wrong test,** because a loop makes other tests than before, everything runs again and nothing is recorded.
+- **If our own report breaks,** or Node or cargo-nextest fails without saying which test or file is to blame, the plain command runs and decides, and nothing is recorded. A failure that the report names counts without a second run.
+- **An interrupted run** saves the Node files that had ended. For Rust it saves nothing, because nextest writes its report at the very end.
 - **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both.
 
 ## 5. HTTP API and tables
@@ -126,7 +134,7 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
 - A command it doesn't know, such as a linter, is recorded as one result, unless it couldn't start or was stopped (exit status 126 and up). Vulnerability audits stay outside it, because their answer changes without the code changing.
 - `dejavu check --suites unit,lint` lets a job stop before installing anything. It takes the language version from `dejavu.json` and prints one word: `passed`, `run` or `failed`. Only `failed` has an exit status other than 0. When in doubt it says `run`.
 - `dejavu run --no-skip` runs everything, for releases. Its results replace older ones, as with `--rerun`.
-- `dejavu status` lists what passed, failed or is missing. To name missing Go tests it has to compile them.
+- `dejavu status` lists what passed, failed or is missing. To name missing Go or Rust tests it has to compile them. Node can't name its tests without running them.
 - **When the whole suite has passed,** `dejavu run` ends at once, without compiling.
 
 The service and the command talk over the HTTP API. The "SDKs" are the small reporter files some frameworks need, each written in its framework's own language.

@@ -13,8 +13,8 @@ export const goTestAll = ["go", "test", "-count=1", "./..."];
 export const unit = { command: goTestAll, language: `go@${goVersion}` };
 export const everything = ["cart.TestAdd", "cart.TestAddTwo", "cart.TestRemove", "till.TestAdd", "till.TestPay"];
 
-// CI's own variables would change which branch and which attempt `dejavu` sees.
-const surroundings = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GITHUB_|ACTIONS_|DEJAVU_|GOFLAGS$)/.test(name)));
+// CI's own variables would change which branch and which attempt `dejavu` sees, and Node's own say that we are a test.
+const surroundings = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GITHUB_|ACTIONS_|DEJAVU_|NODE_|NEXTEST|GOFLAGS$|RUSTFLAGS$)/.test(name)));
 
 /** Each test leaves a mark when it runs, so we see what ran without trusting any output. */
 export const goTest = (name, body = "") => `func ${name}(t *testing.T) { mark("${name}"); ${body} }\n`;
