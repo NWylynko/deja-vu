@@ -1,0 +1,13 @@
+name: Déjà vu, deleted branch
+description: Tells Déjà vu that a branch was deleted, so that its results are removed a day later.
+
+# examples/deleted-branches.yml shows the workflow. The job needs `id-token: write`, and nothing else.
+
+inputs:
+  branch:
+    description: The deleted branch. In a workflow that runs on `delete`, leave this out.
+    default: ${{ github.event.ref }}
+
+runs:
+  using: node24
+  main: report.mjs

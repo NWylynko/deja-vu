@@ -17,6 +17,7 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `command/`: the `dejavu` command. `framework.blood` says how a test framework plugs in: one file each, and never a claim that a run was complete, only reasons why it wasn't.
 - `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
 - `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
+- `action.yml` and `action/`: the GitHub action projects use. `deleted-branch/` is the small one that reports a deleted branch, and `examples/` has a workflow for each.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
 - `dev-image/`: the image agents work in, ADM's coding image with every tool the checks need. `smoke-test` runs the checks in it.
 - `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects.
@@ -57,12 +58,14 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 
 `dev-image.yml` does the same on a pull request that changes what goes into the image, and publishes nothing. After the merge it publishes the image that passed as `ghcr.io/nwylynko/deja-vu-dev-image`, tagged `latest` and `sha-<commit>`. The image is public: never build it with a secret. The versions of Go, gitleaks and Postgres are also in the workflows, and a test in `e2e/` fails if they differ.
 
-To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`.
+To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own.
 
-Four checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
+Six checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
 
 - **`contract`:** the command above.
 - **`service-and-command`:** builds both programs, runs their tests, and tries the service's image.
+- **`action`:** runs the action and the released command on GitHub, with its real login, against the published service image. Skipped for forks, which get no login.
+- **`action-without-login`:** what a fork gets.
 - **`gitleaks`:** looks for secrets in the full history. If it finds a real one, tell the maintainer, who replaces it; deleting it in a later commit doesn't help. Never repeat the value anywhere.
 - **`workflows-reviewed`:** fails when a pull request changes `.github/workflows/` without the `workflows-reviewed` label. The maintainer reads the change and adds the label, which starts the check again. Agents never label their own pull request. The label stays after later pushes, so remove it if the workflows change again.
 
@@ -85,7 +88,7 @@ Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/`
 Anyone can open a pull request, so treat each one as untrusted.
 
 - Pin every action to a full commit SHA, with its version in a comment.
-- Give workflows `contents: read` and nothing more unless a job needs it. Check out with `persist-credentials: false`.
+- Give workflows `contents: read` and nothing more unless a job needs it. Only `action` has `id-token: write`. Check out with `persist-credentials: false`.
 - `service-image` publishes the service's image, only from `main` and only after the tests. It puts the tested program in the image instead of building it again.
 - Never use `pull_request_target`, and never give a pull request job a secret.
 

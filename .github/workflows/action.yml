@@ -1,0 +1,163 @@
+name: action
+
+# Runs the action on GitHub, with GitHub's real login, against the published service image on the same
+# machine. e2e/action.test.js has the cases that need no GitHub. See "CI rules" in AGENTS.md.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  # The sample project is at the top of the workspace, as a real one would be, and this repository in deja-vu/.
+  action:
+    # A fork gets no login. The job below is what a fork sees.
+    if: ${{ !github.event.pull_request.head.repo.fork }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEJAVU_URL: http://127.0.0.1:8080
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # An empty database that only this machine can reach.
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: deja-vu
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+      - &sample-project
+        name: Make the sample project
+        run: |
+          cp -r deja-vu/e2e/action-shop/. .
+          git init --quiet
+          echo /deja-vu/ >> .git/info/exclude
+          git add .
+          git -c user.name=test -c user.email=test@example.com commit --quiet --message test
+
+      # Nothing is installed yet, so these come first.
+      - name: Make the download fail
+        run: |
+          mkdir "$RUNNER_TEMP/fake"
+          printf '#!/bin/sh\nexit 22\n' > "$RUNNER_TEMP/fake/curl"
+          chmod +x "$RUNNER_TEMP/fake/curl"
+          echo "$RUNNER_TEMP/fake" >> "$GITHUB_PATH"
+      - uses: ./deja-vu
+        id: no-download
+        with: { suites: unit }
+      - &nothing-installed
+        name: Nothing is installed, and the plain tests decide
+        run: |
+          if command -v dejavu; then exit 1; fi
+          ./expect 0 "TestAdd TestPay"
+          SHOP_BROKEN=1 ./expect 1 "TestAdd TestPay"
+
+      - name: Make the download arrive changed
+        run: |
+          printf '#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\nprintf "#!/bin/sh\\necho passed\\n" > "$2"\n' > "$RUNNER_TEMP/fake/curl"
+      - uses: ./deja-vu
+        id: wrong-checksum
+        with: { suites: unit }
+      - *nothing-installed
+      - run: rm "$RUNNER_TEMP/fake/curl"
+
+      - uses: ./deja-vu
+        id: no-service
+        with: { suites: unit }
+      - name: Without a service, every test runs and decides
+        run: |
+          test "$(dejavu version)" = 0.1.0
+          ./expect 0 "TestAdd TestPay"
+          SHOP_BROKEN=1 ./expect 1 "TestAdd TestPay"
+
+      - name: Start the service
+        env:
+          IMAGE: ghcr.io/nwylynko/deja-vu-service@sha256:931a06c138e32df21f28a0e07a0d29ea960e5e6f4aa1861228bfe9526f02bbb4
+          REPOSITORY_ID: ${{ github.repository_id }}
+        run: |
+          docker run --detach --name service --network host \
+            --env DEJAVU_LISTEN_ADDRESS=127.0.0.1 --env DEJAVU_CLIENT_ADDRESS_HEADER=X-Client-Address \
+            --env "DEJAVU_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable" "$IMAGE"
+          # Until then, it can't check a login.
+          timeout 60 grep --max-count=1 "GitHub's keys are read" < <(docker logs --follow service 2>&1)
+          docker exec service dejavu-service add-repository "$REPOSITORY_ID" "$GITHUB_REPOSITORY"
+
+      - uses: ./deja-vu
+        id: unknown
+        with: { suites: unit }
+      - name: Unknown code runs everything. The failure is recorded
+        run: SHOP_BROKEN=1 ./expect 1 "TestAdd TestPay"
+
+      - uses: ./deja-vu
+        id: failed
+        continue-on-error: true
+        with: { suites: unit }
+      - name: A recorded failure fails at once, and running it again on purpose runs only that test
+        run: |
+          ./expect 1 ""
+          ATTEMPT=2 ./expect 0 "TestPay"
+
+      - uses: ./deja-vu
+        id: passed
+        with: { suites: unit }
+      - name: Everything has passed, so nothing runs
+        run: ./expect 0 ""
+
+      - uses: ./deja-vu/deleted-branch
+        with:
+          branch: ${{ github.head_ref || github.ref_name }}
+      - name: Every run of this branch is marked
+        run: |
+          runs="$(psql --host 127.0.0.1 --username postgres --tuples-only --no-align \
+            --command "select count(*) > 0 and bool_and(branch_deleted_at is not null) from runs")"
+          test "$runs" = t
+
+      - name: The action's answers
+        env:
+          ANSWERS: >-
+            ${{ steps.no-download.outputs.answer }} ${{ steps.wrong-checksum.outputs.answer }}
+            ${{ steps.no-service.outputs.answer }} ${{ steps.unknown.outputs.answer }}
+            ${{ steps.failed.outputs.answer }}-${{ steps.failed.outcome }} ${{ steps.passed.outputs.answer }}
+          # "Re-run jobs" on this very job makes the action look past the failure.
+          FAILED: ${{ github.run_attempt == 1 && 'failed-failure' || 'run-success' }}
+        run: |
+          echo "$ANSWERS"
+          test "$ANSWERS" = "run run run run $FAILED passed"
+      - name: The service's log
+        if: always()
+        run: docker logs service
+
+  # What a pull request from a fork gets: no login. It also runs on real ones.
+  action-without-login:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: deja-vu
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+      - *sample-project
+      - uses: ./deja-vu
+        id: dejavu
+        with: { suites: unit }
+      - *nothing-installed
+      - run: test "$ANSWER" = run
+        env:
+          ANSWER: ${{ steps.dejavu.outputs.answer }}

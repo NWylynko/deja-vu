@@ -1,0 +1,51 @@
+#!/bin/bash
+# What action.yml runs: installs the pinned `dejavu`, and asks it about this code.
+# It fails only if a test already failed on this code. After any other problem, every test runs.
+set -u
+
+# A release of this repository, and the checksum of its dejavu-linux-x64. Change both together.
+version=0.1.0
+sha256=e3f18743728a49dbfd69d9d1e588fd239faa141730f4bad669e3e75a96bbf9e8
+
+answer() { echo "answer=$1" >> "$GITHUB_OUTPUT"; }
+
+every_test_runs() {
+  echo "::$1::Déjà vu: $2 Every test runs."
+  answer run
+  exit 0
+}
+
+if [ "$GITHUB_EVENT_NAME" = pull_request_target ]; then
+  every_test_runs warning "never use it in a pull_request_target workflow, which can run a stranger's code with this repository's login."
+fi
+if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+  every_test_runs notice "GitHub gave this job no login. That is normal for a pull request from a fork. Otherwise, give the job \`id-token: write\`."
+fi
+
+folder=$(mktemp -d "$RUNNER_TEMP/dejavu.XXXXXX") || every_test_runs warning "there is no temporary folder."
+curl --disable --fail --silent --show-error --location --proto '=https' --max-time 60 --output "$folder/dejavu" \
+  "https://github.com/NWylynko/deja-vu/releases/download/v$version/dejavu-linux-x64" ||
+  every_test_runs warning "dejavu $version could not be downloaded."
+echo "$sha256  $folder/dejavu" | sha256sum --check --status ||
+  every_test_runs warning "the downloaded dejavu $version has the wrong checksum, so it isn't used."
+chmod +x "$folder/dejavu"
+[ "$(timeout 10 "$folder/dejavu" version)" = "$version" ] ||
+  every_test_runs warning "dejavu $version doesn't work on this machine. It needs Linux x64 with glibc 2.36 or newer."
+
+# For the job's next steps, which call the project's own scripts/dejavu.
+echo "$folder" >> "$GITHUB_PATH"
+
+# scripts/dejavu turns anything but a clear answer into `run`.
+word=$(PATH="$folder:$PATH" "$(dirname "$0")/../scripts/dejavu" check --suites "$SUITES")
+case "$? $word" in
+  "0 passed")
+    echo "Déjà vu: every test of $SUITES has passed on this code."
+    answer passed ;;
+  "1 failed")
+    echo "::error::Déjà vu: a test already failed on this code. The log names it. If the code isn't to blame, use \"Re-run jobs\"."
+    answer failed
+    exit 1 ;;
+  *)
+    echo "Déjà vu: something has to run."
+    answer run ;;
+esac

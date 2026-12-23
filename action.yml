@@ -1,0 +1,26 @@
+name: Déjà vu
+description: Installs the `dejavu` command, and says whether every test has already passed on this code.
+
+# README.md, "In GitHub Actions", explains how to use it.
+# Never use it in a `pull_request_target` workflow: that runs a stranger's code with your repository's login.
+
+inputs:
+  suites:
+    description: Suites from dejavu.json, separated by commas. The answer is about all of them together.
+    required: true
+
+outputs:
+  answer:
+    description: >-
+      `passed` only if every test of these suites has passed on this code, and `run` if anything has to
+      run or is in doubt. `failed`, if a test already failed on it, also fails this step.
+    value: ${{ steps.start.outputs.answer }}
+
+runs:
+  using: composite
+  steps:
+    - id: start
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/start"'
+      env:
+        SUITES: ${{ inputs.suites }}
