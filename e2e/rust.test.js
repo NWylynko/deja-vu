@@ -103,6 +103,29 @@ test("Rust: code that doesn't compile fails and records nothing", async () => {
   assert.equal(world.saved.length, before);
 });
 
+test("Rust: when nextest itself breaks, the plain command decides and nothing is recorded", async () => {
+  const real = execFileSync("sh", ["-c", "command -v cargo-nextest"], { encoding: "utf8" }).trim();
+  // Every Rust program that crashes exits with 101, and so does nextest for code that doesn't compile.
+  for (const [what, breaks] of Object.entries({
+    "a crash": `case "$*" in "nextest run "*) echo "thread 'main' panicked" >&2; exit 101 ;; esac\n`,
+    "a report that can't be written": `case "$*" in "nextest run "*) settings=\${4#dejavu:}; mkdir "\${settings%/*}/junit.xml" ;; esac\n`,
+  })) {
+    const home = join(world.folder, `cargo-home-${what.replaceAll(/\W/g, "-")}`);
+    mkdirSync(join(home, "bin"), { recursive: true });
+    writeFileSync(join(home, "bin/cargo-nextest"), `#!/bin/sh\n${breaks}exec ${real} "$@"\n`, { mode: 0o755 });
+    for (const [body, passes] of [["", true], [`panic!("wrong total");`, false]]) {
+      const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds", body)}` });
+      const { env: login } = await world.login();
+      const before = world.saved.length;
+      const { status, ran, output } = await run(at, { env: { ...login, CARGO_HOME: home } });
+      assert.equal(status === 0, passes, `${what}: ${output}`);
+      assert.match(output, /nothing is recorded/, what);
+      assert.deepEqual([...new Set(ran)], ["adds"], what);
+      assert.equal(world.saved.length, before, what);
+    }
+  }
+});
+
 test("Rust: test programs that nextest can't read run plainly", async () => {
   const at = project({ "Cargo.toml": `${manifest}[[test]]\nname = "own"\nharness = false\n`, "src/main.rs": "fn main() {}\n", "tests/own.rs": `fn main() { assert_eq!(std::env::args().count(), 1, "no flags"); ${mark("own")} }\n` });
   const before = world.saved.length;

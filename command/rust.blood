@@ -165,9 +165,8 @@ pub fn RustTest.finish(rust: RustTest, exit: std.sys.Exit, plan: Plan, mut repor
         .Code { code: 0 } => {
             if xml.len() == 0 { report.doubt = "cargo-nextest left no report" }
         },
-        // What nextest says for a failed test, and for code that doesn't compile.
+        // A failed test. Code that doesn't compile gives 101, but so does a crash of nextest itself.
         .Code { code: 100 } if failed => {},
-        .Code { code: 101 } => report.gaps.push("the tests don't compile"),
         _ => report.doubt = "cargo-nextest couldn't run these tests",
     }
     if report.doubt.len() == 0 && exit is .Code { code: 0 } || failed { rust.find_missing(known, plan.folder, mut report) }
