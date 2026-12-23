@@ -1,83 +1,107 @@
 /// `go test`: which tests to leave out, and what the rest did.
 namespace dejavu
 
-/// `go test` with flags we know don't change which tests run, and package patterns.
-pub struct GoTest { flags: Vec<str>, patterns: Vec<str> }
+pub struct GoTest { flags: Vec<str>, patterns: Vec<str>, packages: Vec<str> = [] }
 
-pub struct NotUnderstood { reason: str }
-
-pub fn GoTest.parse(argv: Vec<str>) -> GoTest fails { NotUnderstood } {
-    if argv.len() < 2 || argv[0] != "go" || argv[1] != "test" {
-        fail NotUnderstood { reason: "the trial only knows `go test`" }
-    }
+/// Reads the flags we understand. All are written as `-name=value`, however they were typed.
+pub fn GoTest.parse(argv: Vec<str>) -> GoTest fails { Doubt } {
     let go = GoTest { flags: [], patterns: [] }
-    for i in 2..argv.len() {
-        let arg = argv[i]
+    let after_packages = false
+    let i: u64 = 2
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        i += 1
         if !arg.starts_with("-") {
-            go.patterns.push(arg.clone())
-        } else if go.patterns.len() == 0 && is_known_flag(arg) {
-            go.flags.push(arg.clone())
-        } else {
-            fail NotUnderstood { reason: "`$arg` isn't a flag the trial knows" }
+            // After packages and then a flag, Go gives the rest to the test program.
+            if after_packages || arg.ends_with(".go") { fail Doubt { reason: "`$arg` isn't a package" } }
+            go.patterns.push(arg)
+            continue
         }
+        after_packages = go.patterns.len() > 0
+        let flag = if arg.starts_with("--") { arg[1..].clone() } else { arg.clone() }
+        let with_value: Vec<str> = ["-timeout", "-tags", "-count", "-p", "-parallel", "-vet"]
+        if with_value.contains(flag) && i < argv.len() {
+            flag = "$flag=${argv[i]}"
+            i += 1
+        }
+        if !is_known_flag(flag) { fail Doubt { reason: "`$arg` isn't a flag dejavu knows" } }
+        go.flags.push(flag)
     }
     if go.patterns.len() == 0 { go.patterns.push(".") }
     go
 }
 
-priv fn is_known_flag(arg: str) -> bool {
-    arg == "-race" || arg == "-short" || arg == "-count=1" || arg.starts_with("-timeout=") || arg.starts_with("-tags=")
+/// Flags that leave every test in, and run each once.
+priv fn is_known_flag(flag: str) -> bool {
+    if flag == "-race" || flag == "-short" || flag == "-count=1" { return true }
+    for start in ["-timeout=", "-tags=", "-p=", "-parallel=", "-vet="] { if flag.starts_with(start) { return true } }
+    false
 }
 
-/// `go list` flags: the ones that decide which packages there are.
-pub fn GoTest.packages(go: GoTest) -> Vec<str>
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { CantRun, std.sys.IoError }
-{
+/// The same flags. Which packages it has doesn't matter: a test's name starts with its package.
+pub fn GoTest.is_part_of(mine: GoTest, suite: GoTest) -> bool {
+    std.text.join(mine.flags, "\n") == std.text.join(suite.flags, "\n")
+}
+
+pub fn GoTest.environment() -> Environment needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let go = output_of(["go", "env", "GOOS", "GOARCH", "GOVERSION", "GOFLAGS"])?.lines()
+    if go.len() < 3 || !go[2].starts_with("go1.") || go[2].contains(" ") { fail Doubt { reason: "Go's version isn't a released one" } }
+    // `go env -w` can set these too, so the environment alone doesn't show them.
+    let flags = if go.len() > 3 { go[3].clone() } else { "" }
+    for flag in flags.split(" ") {
+        let harmless = flag.len() == 0 || flag == "-modcacherw" || flag == "-trimpath" || flag.starts_with("-mod=") || flag.starts_with("-buildvcs=")
+        if !harmless { fail Doubt { reason: "GOFLAGS has `$flag`, which can change what the tests do" } }
+    }
+    Environment { os: contract_os(go[0]), arch: contract_arch(go[1]), language: "go@${go[2][2..]}" }
+}
+
+pub fn GoTest.with_packages(go: GoTest) -> GoTest needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
     let argv: Vec<str> = ["go", "list"]
     for flag in go.flags { if flag == "-race" || flag.starts_with("-tags=") { argv.push(flag.clone()) } }
-    for pattern in go.patterns { argv.push(pattern.clone()) }
+    argv.append_cloned(go.patterns)
     let packages: Vec<str> = []
     for line in output_of(argv)?.lines() { if line.len() > 0 { packages.push(line.clone()) } }
-    packages
+    GoTest { packages, ..go.clone() }
 }
 
-/// A test to leave out.
-pub struct PassedTest { package: str, name: str }
+pub fn GoTest.runs(go: GoTest, name: str) -> bool { go.packages.contains(package_of(name)) }
 
-/// The recorded passes that `-skip` can name safely, in the packages about to run.
-pub fn can_leave_out(packages: Vec<str>, passed: Vec<str>) -> Vec<PassedTest> {
-    let left_out: Vec<PassedTest> = []
+/// One command for each package with passes to leave out, because `-skip` applies to every package
+/// of a command, and one for all the others.
+pub fn GoTest.plan(go: GoTest, passed: Vec<str>, fresh: bool) -> Plan {
+    let names: Map<str, str> = Map.new()
+    let left_out: u64 = 0
     for recorded in passed {
         let parts = recorded.split(" ")
-        if parts.len() == 2 && packages.contains(parts[0]) && is_go_name(parts[1]) {
-            left_out.push(PassedTest { package: parts[0].clone(), name: parts[1].clone() })
+        if parts.len() != 2 || !go.packages.contains(parts[0]) || !is_go_name(parts[1]) { continue }
+        let earlier = names.remove(parts[0]) ?? ""
+        // Linux limits one argument to 128 KiB. Tests that don't fit simply run.
+        if earlier.len() + parts[1].len() < 100_000 {
+            if earlier.len() > 0 { earlier.push("|") }
+            earlier.push(parts[1])
+            left_out += 1
         }
+        names.insert(parts[0].clone(), earlier)
     }
-    left_out
-}
-
-/// The commands to run: one for each package with passes to leave out, because `-skip` applies to
-/// every package of a command, and one for all the others.
-pub fn GoTest.commands(go: GoTest, packages: Vec<str>, left_out: Vec<PassedTest>) -> Vec<Vec<str>> {
     let commands: Vec<Vec<str>> = []
     let whole: Vec<str> = []
-    for package in packages {
-        let names: Vec<str> = []
-        for passed in left_out { if passed.package == package { names.push(passed.name.clone()) } }
-        if names.len() == 0 {
+    for package in go.packages {
+        let skip = names.lookup(package) ?? ""
+        if skip.len() == 0 {
             whole.push(package.clone())
         } else {
-            commands.push(go.command("-skip=^(${std.text.join(names, "|")})$", [package.clone()]))
+            commands.push(go.command(["-skip=^($skip)$"], [package.clone()], fresh))
         }
     }
-    if whole.len() > 0 { commands.push(go.command("", whole)) }
-    commands
+    if whole.len() > 0 { commands.push(go.command([], whole, fresh)) }
+    Plan { commands, left_out }
 }
 
-priv fn GoTest.command(go: GoTest, skip: str, packages: Vec<str>) -> Vec<str> {
+priv fn GoTest.command(go: GoTest, extra: Vec<str>, packages: Vec<str>, fresh: bool) -> Vec<str> {
     let argv: Vec<str> = ["go", "test", "-json"]
     argv.append_cloned(go.flags)
-    if skip.len() > 0 { argv.push(skip.clone()) }
+    if fresh { argv.push("-count=1") }
+    argv.append_cloned(extra)
     argv.append_cloned(packages)
     argv
 }
@@ -91,45 +115,139 @@ priv fn is_go_name(name: str) -> bool {
     name.len() > 0
 }
 
-/// What `go test -json` reported.
-pub struct GoReport { ran: u64 = 0, failed: u64 = 0, pending: Map<str, str> = Map.new() }
+/// Compiles the tests and asks each package for its names. No test runs, but `TestMain` can.
+pub fn GoTest.list(go: GoTest) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let argv: Vec<str> = ["go", "test", "-json", "-list=."]
+    argv.append_cloned(go.flags)
+    argv.append_cloned(go.patterns)
+    let names: Vec<str> = []
+    for line in output_of(argv)?.lines() {
+        let event = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
+        let name = text_field(event, "Output").trim()
+        let is_test = name.starts_with("Test") || name.starts_with("Example") || name.starts_with("Fuzz")
+        if is_test && !name.contains(" ") { names.push("${text_field(event, "Package")} $name") }
+    }
+    names
+}
 
-/// Reads one line of `go test -json`. Returns what to show: like plain `go test`, a test's own
-/// output only if it failed.
-pub fn GoReport.read_line(mut report: GoReport, line: str) -> str {
-    let event = std.json.Value.parse(line) catch { _ => return "$line\n" }
-    let action = field(event, "Action")
-    let test_name = field(event, "Test")
-    let key = "${field(event, "Package")} ${top_level(test_name)}"
-    if action == "output" || action == "build-output" {
-        let text = field(event, "Output")
-        if test_name.len() == 0 { return if text == "PASS\n" { "" } else { text } }
-        let earlier = report.pending.lookup(key) ?? ""
-        report.pending.insert(key, "$earlier$text")
+/// What the events of `go test -json` said so far.
+pub struct GoReader {
+    /// Output of tests that haven't ended, by test.
+    pending: Map<str, str> = Map.new(),
+    started: Set<str> = Set.new(),
+    /// Tests that Go started twice: two results under one name.
+    twice: Set<str> = Set.new(),
+    /// Tests with a subtest that was skipped. Go still says that they passed.
+    partly_skipped: Set<str> = Set.new(),
+    /// Packages where a test failed, that got past their last test, that ended, and that failed
+    /// without naming a test.
+    named_failure: Set<str> = Set.new(),
+    ran_all: Set<str> = Set.new(),
+    ended: Set<str> = Set.new(),
+    nameless_failure: Set<str> = Set.new(),
+}
+
+/// Returns what to show: like plain `go test`, a test's own output only if it failed.
+pub fn read_go_line(line: str, mut report: RunReport) -> str {
+    let event = std.json.Value.parse(line) catch { std.json.Bad { .. } => return "$line\n" }
+    let action = text_field(event, "Action")
+    let package = text_field(event, "Package")
+    let test_name = text_field(event, "Test")
+    if test_name.len() == 0 { return read_package_event(event, action, package, mut report) }
+    let top_level = test_name.split("/")[0].clone()
+    let is_subtest = test_name.len() != top_level.len()
+    let key = "$package $top_level"
+    if action == "output" {
+        let output = report.go.pending.remove(key) ?? ""
+        output.push(text_field(event, "Output"))
+        report.go.pending.insert(key, output)
         return ""
     }
-    if test_name.len() == 0 || test_name.contains("/") { return "" }
-    if action == "pass" || action == "skip" || action == "fail" {
-        let shown = report.pending.remove(key) ?? ""
-        if action != "skip" { report.ran += 1 }
-        if action == "fail" {
-            report.failed += 1
-            return shown
-        }
+    if is_subtest {
+        if action == "skip" { report.go.partly_skipped.insert(key) }
+        return ""
+    }
+    if action == "run" {
+        if report.go.started.contains(key) { report.go.twice.insert(key.clone()) }
+        report.go.started.insert(key)
+        return ""
+    }
+    if action != "pass" && action != "skip" && action != "fail" { return "" }
+    let output = report.go.pending.remove(key) ?? ""
+    if action == "skip" {
+        report.gaps.push("$key was skipped")
+        return ""
+    }
+    report.ran += 1
+    let milliseconds = milliseconds_of(event)
+    if action == "fail" {
+        report.broke = true
+        report.go.named_failure.insert(package)
+        report.results.push(TestResult { name: key, outcome: .Failed, milliseconds })
+        return output
+    }
+    if report.go.partly_skipped.contains(key) {
+        report.gaps.push("a subtest of $key was skipped")
+    } else {
+        report.results.push(TestResult { name: key, outcome: .Passed, milliseconds })
     }
     ""
 }
 
-/// Output of tests that never ended, such as after a panic.
-pub fn GoReport.take_unfinished(mut report: GoReport) -> str {
-    let left = std.text.join(report.pending.values(), "")
-    report.pending.clear()
+priv fn read_package_event(event: std.json.Value, action: str, package: str, mut report: RunReport) -> str {
+    if action == "output" || action == "build-output" {
+        let output = text_field(event, "Output")
+        // Go writes one of these after a package's last test, but not if the process ended before.
+        if output == "PASS\n" || output == "FAIL\n" { report.go.ran_all.insert(package.clone()) }
+        if output != "PASS\n" { return output }
+    } else if action == "fail" {
+        report.broke = true
+        report.go.ended.insert(package.clone())
+        if !report.go.named_failure.contains(package) {
+            report.go.nameless_failure.insert(package.clone())
+            report.gaps.push("$package failed without naming a test")
+        } else if !report.go.ran_all.contains(package) {
+            report.gaps.push("$package stopped halfway")
+        }
+    } else if action == "pass" {
+        report.go.ended.insert(package.clone())
+        if !report.go.ran_all.contains(package) { report.gaps.push("$package ended without running its tests") }
+    } else if action == "skip" {
+        // It has no tests.
+        report.go.ended.insert(package.clone())
+    }
+    ""
+}
+
+/// Drops what can't be trusted, and returns the output of tests that never ended.
+pub fn GoTest.finish(go: GoTest, mut report: RunReport) -> str {
+    let kept: Vec<TestResult> = []
+    for result in report.results {
+        if report.go.twice.contains(result.name) {
+            report.gaps.push("two tests are called ${result.name}")
+        } else if !report.go.nameless_failure.contains(package_of(result.name)) {
+            // In a package that broke without naming a test, any test can be the cause.
+            kept.push(result.clone())
+        }
+    }
+    report.results = kept
+    for package in go.packages {
+        if !report.go.ended.contains(package) { report.gaps.push("$package didn't end") }
+    }
+    let left = std.text.join(report.go.pending.values(), "")
+    report.go.pending.clear()
     left
 }
 
-priv fn top_level(test_name: str) -> str { test_name.split("/")[0].clone() }
+priv fn package_of(name: str) -> str { name.split(" ")[0].clone() }
 
-priv fn field(event: std.json.Value, name: str) -> str {
+priv fn text_field(event: std.json.Value, name: str) -> str {
     if event.get_view(name) is .Some(value) { return value.as_str() ?? "" }
     ""
+}
+
+priv fn milliseconds_of(event: std.json.Value) -> u64 {
+    let .Some(value) = event.get_view("Elapsed") else { return 0 }
+    let seconds = value.as_f64() ?? 0.0
+    (std.f64.clamp(seconds, 0.0, 2_000_000.0) * 1000.0).to_u64()
 }

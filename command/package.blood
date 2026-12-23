@@ -1,4 +1,4 @@
-/// The `dejavu` command. The trial has `dejavu run` for `go test`.
+/// The `dejavu` command.
 Package {
     name: "dejavu"
     entry: "dejavu.main"

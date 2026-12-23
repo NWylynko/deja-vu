@@ -1,0 +1,133 @@
+/// Talks to the service. contract/openapi.yaml has the rules.
+namespace dejavu
+
+/// Results count only for the same tree, suite and environment.
+pub struct SameCode { code: Code, suite: str, environment: Environment }
+
+pub struct Known { name: str, outcome: Outcome, run_id: str, commit: str }
+
+pub struct Answer { complete: bool = false, tests: Vec<Known> = [] }
+
+pub fn Answer.failures(answer: Answer) -> Vec<Known> { answer.tests.filter { known => known.outcome == .Failed } }
+
+pub fn Answer.passes(answer: Answer) -> Vec<str> {
+    let names: Vec<str> = []
+    for known in answer.tests { if known.outcome == .Passed { names.push(known.name.clone()) } }
+    names
+}
+
+/// Whether a job may end without running anything.
+pub fn Answer.everything_passed(answer: Answer) -> bool {
+    answer.complete && answer.tests.len() > 0 && answer.failures().len() == 0
+}
+
+pub struct NoAnswer { reason: str }
+
+pub struct Service { url: str, login: Login }
+
+priv enum Login {
+    Token { token: str },
+    /// GitHub's logins last a few minutes and tests can take longer, so we ask for one each time.
+    GitHubJob { url: str, token: str },
+}
+
+pub fn Service.from_environment() -> Service needs { std.sys.Env } fails { Doubt } {
+    let url = std.sys.Env.var("DEJAVU_URL") ?? "https://dejavu.wylynko.dev"
+    let token = std.sys.Env.var("DEJAVU_TOKEN") ?? ""
+    if token.len() > 0 { return Service { url, login: .Token { token } } }
+    let job_url = std.sys.Env.var("ACTIONS_ID_TOKEN_REQUEST_URL") ?? ""
+    let job_token = std.sys.Env.var("ACTIONS_ID_TOKEN_REQUEST_TOKEN") ?? ""
+    if job_url.len() > 0 && job_token.len() > 0 { return Service { url, login: .GitHubJob { url: job_url, token: job_token } } }
+    fail Doubt { reason: "there is no DEJAVU_TOKEN" }
+}
+
+priv fn Service.token(service: Service) -> str needs { std.sys.Process } fails { NoAnswer } {
+    match service.login {
+        .Token { token } => token.clone(),
+        .GitHubJob { url, token } => {
+            let answer = curl_fetch.get("$url&audience=https%3A%2F%2Fdejavu.wylynko.dev", .Some(token.clone()), 5, 1_000_000) catch {
+                curl_fetch.Failed { reason } => fail NoAnswer { reason: "GitHub gave no login: $reason" },
+            }
+            try { std.json.Cursor.new(answer).field("value")?.as_str()? } catch {
+                std.json.Bad { .. } => fail NoAnswer { reason: "GitHub gave no login" },
+            }
+        },
+    }
+}
+
+/// One lookup, five seconds at most, no retry.
+pub fn Service.look_up(service: Service, at: SameCode) -> Answer needs { std.sys.Process } fails { NoAnswer } {
+    let token = service.token()?
+    let url = "${service.url}/v1/results"
+    let separator = "?"
+    let names = ["tree", "suite", "os", "arch", "language"]
+    let values = [at.code.tree.clone(), at.suite.clone(), at.environment.os.clone(), at.environment.arch.clone(), at.environment.language.clone()]
+    for i in 0..names.len() {
+        url.push(separator)
+        std.url.push_query(mut url, names[i], values[i])
+        separator = "&"
+    }
+    let body = curl_fetch.get(url, .Some(token), 5, 64_000_000) catch {
+        curl_fetch.Failed { reason } => fail NoAnswer { reason },
+    }
+    read_answer(body) catch { std.json.Bad { .. } => fail NoAnswer { reason: "it isn't an answer from Déjà vu" } }
+}
+
+priv fn read_answer(body: str) -> Answer fails { std.json.Bad } {
+    let top = std.json.Cursor.new(body)
+    let results = top.field("results")?
+    let answer = Answer { complete: top.field("complete")?.as_bool()? }
+    while results.next_elem()? is .Some(item) {
+        let outcome: Outcome = match item.field("outcome")?.as_str()? {
+            "passed" => .Passed,
+            "failed" => .Failed,
+            // An outcome this version doesn't know is no result, so the test runs.
+            _ => {
+                answer.complete = false
+                continue
+            },
+        }
+        answer.tests.push(Known {
+            name: item.field("name")?.as_str()?, outcome,
+            run_id: item.field("runId")?.as_str()?, commit: item.field("commit")?.as_str()?,
+        })
+    }
+    answer
+}
+
+pub struct FinishedRun { at: SameCode, branch: Option<str>, rerun: bool, completion: str, results: Vec<TestResult> }
+
+/// Ten seconds at most, no retry.
+pub fn Service.save(service: Service, run: FinishedRun) needs { std.sys.Process, std.sys.Random } fails { NoAnswer } {
+    let token = service.token()?
+    let id = new_run_id() catch { std.os.Errno { .. } => fail NoAnswer { reason: "the system gave no random bytes" } }
+    let branch = if run.branch is .Some(name) { "\"branch\":${json_text(name)}," } else { "" }
+    let environment = run.at.environment.clone()
+    let body: Vec<str> = [
+        "{\"id\":\"$id\",\"tree\":\"${run.at.code.tree}\",\"commit\":\"${run.at.code.commit}\",$branch\"suite\":${json_text(run.at.suite)},",
+        "\"environment\":{\"os\":${json_text(environment.os)},\"arch\":${json_text(environment.arch)},\"language\":${json_text(environment.language)}},",
+        "\"rerun\":${run.rerun},\"completion\":\"${run.completion}\",\"results\":[",
+    ]
+    let separator = ""
+    for result in run.results {
+        let outcome = if result.outcome == .Passed { "passed" } else { "failed" }
+        body.push("$separator{\"name\":${json_text(result.name)},\"outcome\":\"$outcome\",\"milliseconds\":${result.milliseconds}}")
+        separator = ","
+    }
+    body.push("]}")
+    curl_fetch.post_json("${service.url}/v1/runs", token, body, 10) catch {
+        curl_fetch.Failed { reason } => fail NoAnswer { reason },
+    }
+}
+
+/// A random UUID, version 4.
+priv fn new_run_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let hex = std.text.to_hex(std.sys.Random.bytes(16)?)
+    "${hex[0..8]}-${hex[8..12]}-4${hex[13..16]}-a${hex[17..20]}-${hex[20..32]}"
+}
+
+pub fn json_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}

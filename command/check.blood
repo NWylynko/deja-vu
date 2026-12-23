@@ -1,0 +1,112 @@
+/// `dejavu check` and `dejavu status`: what is known about this code, without running a test.
+namespace dejavu
+
+/// Prints one word, and returns the exit status:
+///
+///     passed  0  every test of every suite has passed on this code
+///     run     0  something has to run, or can't be known
+///     failed  1  a test failed on this code
+pub fn check(names: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let word = check_suites(names) catch {
+        Doubt { reason } => {
+            say("$reason.")
+            "run"
+        },
+        NoAnswer { reason } => {
+            say("no answer: $reason")
+            "run"
+        },
+    }
+    std.sys.Stdio.write_out("$word\n")?
+    if word == "failed" { 1 } else { 0 }
+}
+
+priv fn check_suites(names: Vec<str>) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Doubt, NoAnswer }
+{
+    if names.len() == 0 { fail Doubt { reason: "there are no suites to check" } }
+    let service = Service.from_environment()?
+    let suites = read_suites()?
+    let chosen: Vec<Suite> = []
+    for name in names { chosen.push(find_suite(suites, name)?) }
+    let code = committed_code()?
+    let machine = this_machine()?
+    let word = "passed"
+    for suite in chosen {
+        let answer = service.look_up(claimed(suite, code, machine))?
+        let failures = answer.failures()
+        if failures.len() > 0 && !is_new_attempt() {
+            say_failures(failures)
+            word = "failed"
+        } else if !answer.everything_passed() {
+            say("suite `${suite.name}` has tests that haven't passed on this code")
+            if word == "passed" { word = "run" }
+        }
+    }
+    word
+}
+
+/// Nothing may be installed yet, so this trusts the language version in dejavu.json. `dejavu run`
+/// records nothing under a version that isn't the real one.
+priv fn claimed(suite: Suite, code: Code, machine: Environment) -> SameCode {
+    SameCode { code: code.clone(), suite: suite.name.clone(), environment: Environment { language: suite.language.clone(), ..machine.clone() } }
+}
+
+pub fn say_failures(failures: Vec<Known>) needs { std.sys.Stdio } {
+    for known in failures { say("${known.name} already failed on this code, in run ${known.run_id} (commit ${known.commit})") }
+}
+
+/// Lists every test of the suites, or of all suites if none is named.
+pub fn status(names: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
+    try {
+        let service = Service.from_environment()?
+        let suites = read_suites()?
+        let chosen: Vec<Suite> = []
+        for name in names { chosen.push(find_suite(suites, name)?) }
+        if names.len() == 0 { chosen = suites }
+        let code = committed_code()?
+        let machine = this_machine()?
+        for suite in chosen {
+            let answer = service.look_up(claimed(suite, code, machine))?
+            std.sys.Stdio.write_out(status_of_suite(suite, answer))?
+        }
+        0
+    } catch {
+        Doubt { reason } => {
+            say("$reason.")
+            1
+        },
+        NoAnswer { reason } => {
+            say("no answer: $reason")
+            1
+        },
+        _ => ?,
+    }
+}
+
+priv fn status_of_suite(suite: Suite, answer: Answer) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    let known: Set<str> = Set.new()
+    let lines: Vec<str> = []
+    for test_known in answer.tests {
+        known.insert(test_known.name.clone())
+        lines.push("${if test_known.outcome == .Passed { "passed " } else { "failed " }} ${test_known.name}")
+    }
+    if !answer.complete {
+        // Only the framework knows the names of tests that have no result.
+        let names = try { Framework.parse(suite.command)?.list()? } catch {
+            Doubt { reason } => {
+                lines.push("missing  some tests, but not which: $reason")
+                []
+            },
+        }
+        for name in names { if !known.contains(name) { lines.push("missing  $name") } }
+    }
+    let word = if answer.failures().len() > 0 { "failed" } else if answer.everything_passed() { "passed" } else { "incomplete" }
+    "suite ${suite.name}: $word\n${std.text.join(lines, "\n")}\n"
+}

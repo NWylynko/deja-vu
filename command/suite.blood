@@ -1,0 +1,105 @@
+/// `dejavu.json`: what each suite of a project is. It is part of the Git tree, so for the same code
+/// a suite is always the same command.
+namespace dejavu
+
+pub struct Suite { name: str, command: Vec<str>, language: str, folder: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SuiteFile { suites: Map<str, SuiteEntry> }
+
+// A newer version can add fields. This one doesn't know what they ask for, so it refuses them.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SuiteEntry {
+    /// The arguments, one by one.
+    command: Vec<str>,
+    /// A claim, such as `go@1.27.5`. `dejavu run` compares it with the real version.
+    language: str,
+    /// Where the command runs. Left out, it is the top of the repository.
+    folder: str = "",
+}
+
+/// All suites, in the file's order.
+pub fn read_suites() -> Vec<Suite> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let top = output_of(["git", "rev-parse", "--show-toplevel"])?.trim()
+    let text = std.sys.Fs.read_text("$top/dejavu.json") catch {
+        _ => fail Doubt { reason: "there is no readable dejavu.json at the top of the repository" },
+    }
+    let file = std.json.decode<SuiteFile>(text) catch { bad => fail Doubt { reason: "dejavu.json is wrong: ${bad.format_in(text)}" } }
+    let suites: Vec<Suite> = []
+    for named in file.suites.entries() {
+        let name = named.0.clone()
+        let entry = named.1.clone()
+        if !is_suite_name(name) { fail Doubt { reason: "dejavu.json: `$name` can't be a suite's name" } }
+        if entry.command.len() == 0 || entry.command[0].len() == 0 { fail Doubt { reason: "dejavu.json: suite `$name` has no command" } }
+        if entry.language.split("@").len() != 2 { fail Doubt { reason: "dejavu.json: the language of suite `$name` must look like go@1.27.5" } }
+        suites.push(Suite { name, command: entry.command.clone(), language: entry.language.clone(), folder: entry.folder.clone() })
+    }
+    // A name given twice leaves one entry behind, and we can't tell which was meant.
+    if suites.len() != count_entries(text)? { fail Doubt { reason: "dejavu.json: a suite is there twice" } }
+    suites
+}
+
+pub fn find_suite(suites: Vec<Suite>, name: str) -> Suite fails { Doubt } {
+    for suite in suites { if suite.name == name { return suite.clone() } }
+    fail Doubt { reason: "dejavu.json has no suite `$name`" }
+}
+
+priv fn count_entries(text: str) -> u64 fails { Doubt } {
+    let count: u64 = 0
+    try {
+        let entries = std.json.Cursor.new(text).field("suites")?
+        while entries.next_field()? is .Some(_) { count += 1 }
+    } catch {
+        std.json.Bad { .. } => fail Doubt { reason: "dejavu.json is wrong" },
+    }
+    count
+}
+
+/// As the contract has it.
+priv fn is_suite_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter_or_digit = c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+        if !letter_or_digit && (i == 0 || c != '.' && c != '_' && c != '-') { return false }
+    }
+    name.len() > 0 && name.len() <= 64
+}
+
+/// This machine, for commands that don't say themselves what they run on.
+pub fn this_machine() -> Environment needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let words = output_of(["uname", "-s", "-m"])?.trim().split(" ")
+    if words.len() != 2 { fail Doubt { reason: "`uname` says something unexpected" } }
+    Environment { os: contract_os(std.text.lower(words[0])), arch: contract_arch(words[1]), language: "" }
+}
+
+/// The contract's names. The service refuses any other, and then the tests run.
+pub fn contract_os(os: str) -> str { if os == "darwin" { "macos" } else { os.clone() } }
+
+pub fn contract_arch(arch: str) -> str {
+    if arch == "amd64" || arch == "x86_64" { return "x64" }
+    if arch == "aarch64" { return "arm64" }
+    arch.clone()
+}
+
+/// The version the installed tool reports, for the name before `@` in dejavu.json.
+pub fn installed_version(language: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let version = if language == "go" {
+        output_of(["go", "env", "GOVERSION"])?.trim().replace("go", "")
+    } else if language == "node" {
+        output_of(["node", "--version"])?.trim().replace("v", "")
+    } else if language == "rust" {
+        let words = output_of(["rustc", "--version"])?.split(" ")
+        if words.len() > 1 { words[1].clone() } else { "" }
+    } else {
+        fail Doubt { reason: "dejavu can't ask for the version of `$language`" }
+    }
+    // Only released versions: digits and dots.
+    for i in 0..version.len() {
+        let c = version.byte(i)
+        if !(c >= '0' && c <= '9' || c == '.') { fail Doubt { reason: "`$version` isn't a released version of $language" } }
+    }
+    if version.len() == 0 { fail Doubt { reason: "$language has no version" } }
+    "$language@$version"
+}

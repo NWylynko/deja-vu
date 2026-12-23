@@ -2,7 +2,7 @@
 
 Keep this file up to date.
 
-Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It is a small HTTP service on Postgres and a command, `dejavu`, both written in Blood, an early pre-alpha language. So far there is a trial of each: the service only looks results up, and the command only runs `go test`. When in doubt, a test runs: never count a doubtful result as a pass.
+Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It is a small HTTP service on Postgres and a command, `dejavu`, both written in Blood, an early pre-alpha language. So far, the service only looks results up, and the command knows `go test` and whole commands. When in doubt, a test runs: never count a doubtful result as a pass.
 
 **Everything here is public:** files, commits, branches, pull requests, comments and CI logs. Never include secrets, private keys, addresses inside a private network, or anything about private projects. Use made-up names such as `example.com/shop` in examples.
 
@@ -14,11 +14,11 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `contract/check.js`: checks the contract and the cases. It is only a check, and says nothing about the language of the service or the command.
 
 - `service/`: the service. `schema.sql` holds its tables.
-- `command/`: the `dejavu` command.
+- `command/`: the `dejavu` command. `framework.blood` says how a test framework plugs in: one file each, and never a claim that a run was complete, only reasons why it wasn't.
 - `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
 - `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
-- `e2e/`: tests of both programs from outside, in Node.
+- `e2e/`: tests of both programs from outside, in Node. `project.js` makes the sample projects and stands in for saving until the service can.
 
 Change the contract and its cases together, and before the code that relies on them.
 
@@ -42,6 +42,8 @@ cd e2e && npm ci && npm test # about a minute
 - **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, and Postgres's own programs. The tests start their own Postgres and make their own keys.
 - **On Debian 12:** `apt install clang-16 libssl-dev postgresql`, then set `BLOOD_CC=clang-16`. Set `POSTGRES_BIN` if `pg_config --bindir` doesn't lead to `initdb`.
 - The tests play the contract's cases that only need lookups. They put saved runs straight into Postgres, and list the cases they skip with the reason.
+
+To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`.
 
 Four checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
 

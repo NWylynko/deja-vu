@@ -10,10 +10,31 @@ pub struct Failed { pub reason: str }
 pub fn get(url: str, bearer: Option<str>, seconds: u64, max_bytes: u64) -> str
     needs { std.sys.Process } fails { Failed }
 {
-    let config = "url = \"${quotable(url)?}\"\nmax-time = $seconds\nproto = \"${allowed_scheme(url)?}\"\n"
-    if bearer is .Some(token) {
-        config.push("header = \"Authorization: Bearer ${quotable(token)?}\"\n")
+    let config = request(url, seconds)?
+    if bearer is .Some(token) { config.push(authorization(token)?) }
+    send(config, max_bytes)?
+}
+
+/// Posts JSON, given in parts that each start with something else than `@`. The answer must be 2xx.
+pub fn post_json(url: str, bearer: str, parts: Vec<str>, seconds: u64) needs { std.sys.Process } fails { Failed } {
+    let config = request(url, seconds)?
+    config.push(authorization(bearer)?)
+    // curl joins these without anything in between, and sets the content type.
+    for part in parts {
+        config.push("json = \"")
+        config.push(part.replace("\\", "\\\\").replace("\"", "\\\""))
+        config.push("\"\n")
     }
+    let _ = send(config, 1_000_000)?
+}
+
+priv fn request(url: str, seconds: u64) -> str fails { Failed } {
+    "url = \"${quotable(url)?}\"\nmax-time = $seconds\nproto = \"${allowed_scheme(url)?}\"\n"
+}
+
+priv fn authorization(token: str) -> str fails { Failed } { "header = \"Authorization: Bearer ${quotable(token)?}\"\n" }
+
+priv fn send(config: str, max_bytes: u64) -> str needs { std.sys.Process } fails { Failed } {
     let cmd = std.sys.command("curl")
     // --disable comes first: it stops curl from reading a ~/.curlrc.
     for option in ["--disable", "--silent", "--show-error", "--fail", "--config", "-"] {

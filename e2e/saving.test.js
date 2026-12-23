@@ -1,0 +1,266 @@
+// What `dejavu run` saves, and what a second run then does with it.
+import assert from "node:assert/strict";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { everything, goFile, goTest, goVersion, outcomes, startWorld, unit, until } from "./project.js";
+
+let world;
+before(async () => { world = await startWorld(); });
+after(() => world.stop());
+
+test("what passed is saved, and the next run on the same code runs nothing", async () => {
+  const at = world.shop();
+  const { env } = await world.login();
+  const first = await world.run(at, { env });
+  assert.deepEqual([first.status, first.ran], [0, everything], first.output);
+  const run = world.saved.at(-1);
+  assert.deepEqual(
+    { ...run, id: 0, results: run.results.map(({ name }) => name.replace("example.com/shop/", "").replace(" ", ".")).sort() },
+    { id: 0, tree: at.tree, commit: at.commit, branch: "agent/cart", suite: "unit", rerun: false, completion: "complete", environment: { os: "linux", arch: process.arch, language: `go@${goVersion}` }, results: everything },
+  );
+  // Another commit with the same code, as after a rebase that changes nothing.
+  at.git("commit", "-q", "--allow-empty", "-m", "again");
+  const second = await world.run(at, { env });
+  assert.deepEqual([second.status, second.ran], [0, []], second.output);
+  assert.match(second.output, /all 5 tests/);
+});
+
+// Fails while the file that OUTSIDE names exists. That file isn't part of the code.
+const flaky = `if _, err := os.Stat(os.Getenv("OUTSIDE")); err == nil { t.Fatal("wrong total") }`;
+
+for (const [how, again] of Object.entries({
+  "--rerun": { options: ["--rerun"] },
+  "a second attempt on GitHub": { more: { GITHUB_ACTIONS: "true", GITHUB_RUN_ATTEMPT: "2" } },
+})) {
+  test(`a failure stops the next run, until ${how} runs it again and replaces it`, async () => {
+    const at = world.shop(flaky);
+    const outside = `${at.path}.outside`;
+    writeFileSync(outside, "");
+    const { env: login } = await world.login();
+    const env = { ...login, OUTSIDE: outside };
+    const first = await world.run(at, { env });
+    assert.deepEqual([first.status, first.ran, outcomes(world.saved.at(-1))["cart TestAdd"], world.saved.at(-1).completion], [1, everything, "failed", "complete"], first.output);
+    rmSync(outside);
+    const stopped = await world.run(at, { env });
+    assert.deepEqual([stopped.status, stopped.ran], [1, []], stopped.output);
+    assert.match(stopped.output, /cart TestAdd.*already failed[^]*--rerun/);
+    const attempt = { env: { ...env, ...again.more }, options: again.options };
+    const rerun = await world.run(at, attempt);
+    assert.deepEqual([rerun.status, rerun.ran, world.saved.at(-1).rerun], [0, ["cart.TestAdd"], true], rerun.output);
+    assert.equal((await world.check(at, { env })).stdout, "passed\n");
+  });
+}
+
+test("a rerun that fails again still fails, and a later pass doesn't hide it", async () => {
+  const at = world.shop(flaky);
+  const outside = `${at.path}.outside`;
+  writeFileSync(outside, "");
+  const { env: login, repository } = await world.login();
+  const env = { ...login, OUTSIDE: outside };
+  assert.equal((await world.run(at, { env })).status, 1);
+  assert.equal((await world.run(at, { env, options: ["--rerun"] })).status, 1);
+  await world.record(at, repository, { "cart TestAdd": "passed" });
+  assert.deepEqual((({ status, ran }) => [status, ran])(await world.run(at, { env })), [1, []], "the failure stands");
+});
+
+test("--no-skip runs everything, past Go's own cache too, and replaces what was recorded", async () => {
+  const command = ["go", "test", "./..."];
+  const at = world.shop("", { suites: { unit: { ...unit, command } } });
+  const { env, repository } = await world.login();
+  assert.equal((await world.run(at, { env, command })).status, 0);
+  await world.record(at, repository, { "till TestPay": "failed" });
+  const { status, ran, output } = await world.run(at, { env, command, options: ["--no-skip"] });
+  assert.deepEqual([status, ran, world.saved.at(-1).rerun, world.saved.at(-1).results.length], [0, everything, true, 5], output);
+  assert.equal((await world.check(at, { env })).stdout, "passed\n");
+});
+
+test("results that Go's cache replays count as complete", async () => {
+  const command = ["go", "test", "./..."];
+  const at = world.shop("", { suites: { unit: { ...unit, command } } });
+  await world.run(at, { ...(await world.login()), command });
+  const { ran, output } = await world.run(at, { ...(await world.login()), command });
+  assert.deepEqual([ran, world.saved.at(-1).completion, world.saved.at(-1).results.length], [[], "complete", 5], output);
+  assert.match(output, /cached/);
+});
+
+test("with files that aren't committed, everything runs, nothing is recorded, and it says to commit", async () => {
+  const ways = {
+    untracked: (at) => writeFileSync(join(at.path, "new-file"), ""),
+    "untracked, and Git told not to show it": (at) => { at.git("config", "status.showUntrackedFiles", "no"); writeFileSync(join(at.path, "new-file"), ""); },
+    changed: (at) => writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"),
+    staged: (at) => { writeFileSync(join(at.path, "new-file"), ""); at.git("add", "."); },
+    "changed, and hidden from git status": (at) => { at.git("update-index", "--assume-unchanged", "go.mod"); writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"); },
+  };
+  for (const [how, change] of Object.entries(ways)) {
+    const at = world.shop();
+    const { env } = await world.recorded(at, { "cart TestAdd": "passed", "till TestPay": "failed" });
+    change(at);
+    const before = world.saved.length;
+    const { status, ran, output } = await world.run(at, { env });
+    assert.deepEqual([status, ran, world.saved.length], [0, everything, before], `${how}: ${output}`);
+    assert.match(output, /[Cc]ommit/, how);
+  }
+});
+
+test("nothing is recorded when files change while the tests run", async () => {
+  const at = world.shop(`os.WriteFile("../left-behind", nil, 0o644)`);
+  const before = world.saved.length;
+  const { status, output } = await world.run(at, await world.login());
+  assert.deepEqual([status, world.saved.length], [0, before], output);
+  assert.match(output, /left-behind/);
+});
+
+test("Go: skipped tests, skipped subtests and tests that share a name", async () => {
+  const at = world.project({
+    "cart/cart_test.go": goFile("cart", goTest("TestAdd", `t.Run("one", func(t *testing.T) {}); t.Run("two", func(t *testing.T) { t.Run("deep", func(t *testing.T) { t.Skip() }) })`) + goTest("TestLater", "t.Skip()") + goTest("TestParts", `t.Run("one", func(t *testing.T) {})`)),
+    "till/till_test.go": goFile("till", goTest("TestAdd") + goTest("TestParts", `t.Run("one", func(t *testing.T) { t.Fail() })`)),
+  });
+  const { env } = await world.login();
+  const { status, output } = await world.run(at, { env });
+  assert.equal(status, 1, output);
+  assert.deepEqual(outcomes(world.saved.at(-1)), { "cart TestParts": "passed", "till TestAdd": "passed", "till TestParts": "failed" });
+  assert.equal(world.saved.at(-1).completion, "incomplete");
+  const again = await world.run(at, { env, options: ["--rerun"] });
+  assert.deepEqual(again.ran, ["cart.TestAdd", "cart.TestLater", "till.TestParts"], again.output);
+});
+
+test("Go: a panic halfway names its test; the ones after it have no result", async () => {
+  const at = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestB", `panic("boom")`) + goTest("TestC")) });
+  const { status, output } = await world.run(at, await world.login());
+  assert.equal(status, 1, output);
+  assert.match(output, /boom/);
+  assert.deepEqual([outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [{ "cart TestA": "passed", "cart TestB": "failed" }, "incomplete"]);
+});
+
+test("Go: a package that breaks without naming a test records nothing of itself", async () => {
+  const broken = {
+    "doesn't compile": goTest("TestA") + goTest("TestB", "undefined()"),
+    "a test stops the process": goTest("TestA") + goTest("TestB", "os.Exit(3)"),
+    "fails after its tests": goTest("TestA") + `func TestMain(m *testing.M) { m.Run(); os.Exit(1) }\n`,
+  };
+  for (const [what, tests] of Object.entries(broken)) {
+    const at = world.project({ "cart/cart_test.go": goFile("cart", tests), "till/till_test.go": goFile("till", goTest("TestPay")) });
+    const { env } = await world.login();
+    const { status, output } = await world.run(at, { env });
+    assert.notEqual(status, 0, output);
+    assert.deepEqual([outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [{ "till TestPay": "passed" }, "incomplete"], what);
+    const next = await world.run(at, { env });
+    assert.notEqual(next.status, 0, `${what}: the next run fails too`);
+    assert.doesNotMatch(next.output, /already failed/);
+  }
+});
+
+test("Go: a package that ends without running its tests isn't complete, and a hidden failure still fails", async () => {
+  const early = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestA") + `func TestMain(m *testing.M) { os.Exit(0) }\n`), "till/till_test.go": goFile("till", goTest("TestPay")) });
+  const first = await world.run(early, await world.login());
+  assert.deepEqual([first.status, world.saved.at(-1).completion], [0, "incomplete"], first.output);
+  const hidden = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestA", "t.Fail()") + `func TestMain(m *testing.M) { m.Run(); os.Exit(0) }\n`) });
+  const second = await world.run(hidden, await world.login());
+  assert.deepEqual([second.status, outcomes(world.saved.at(-1))], [1, { "cart TestA": "failed" }], second.output);
+});
+
+test("Go: two tests with one name in one package are never recorded", async () => {
+  const outside = goFile("cart", goTest("TestAdd", "t.Fail()")).replace("package cart", "package cart_test");
+  const at = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestAdd") + goTest("TestPay")), "cart/outside_test.go": outside });
+  const { env } = await world.login();
+  const { status, ran, output } = await world.run(at, { env });
+  assert.deepEqual([status, ran], [1, ["cart.TestAdd", "cart.TestAdd", "cart.TestPay"]], output);
+  assert.deepEqual([outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [{ "cart TestPay": "passed" }, "incomplete"]);
+  assert.equal((await world.run(at, { env })).status, 1, "it fails again");
+});
+
+test("Ctrl-C, which reaches every program at once, never records a failure or a complete run", async () => {
+  const at = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestC", "time.Sleep(time.Hour)"), ["time"]) });
+  const before = world.saved.length;
+  const { status, output } = await world.run(at, { ...(await world.login()), detached: true, during: async (script) => {
+    await until(() => existsSync(at.marks) && world.seen(at).includes("cart.TestC"));
+    process.kill(-script.pid, "SIGINT");
+  } });
+  assert.equal(status, 130, output);
+  for (const run of world.saved.slice(before)) assert.deepEqual([run.completion, outcomes(run)], ["interrupted", { "cart TestA": "passed" }]);
+});
+
+test("an interrupted run saves only its passes", async () => {
+  const at = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestB", "t.Error()") + goTest("TestC", "time.Sleep(time.Hour)") + goTest("TestD"), ["time"]) });
+  const { env } = await world.login();
+  const { status, output } = await world.run(at, { env, during: async (script) => {
+    await until(() => existsSync(at.marks) && world.seen(at).includes("cart.TestC"));
+    script.kill("SIGTERM");
+  } });
+  assert.equal(status, 130, output);
+  const run = world.saved.at(-1);
+  assert.deepEqual([run.tree, run.completion, outcomes(run)], [at.tree, "interrupted", { "cart TestA": "passed" }], output);
+  assert.equal((await world.check(at, { env })).stdout, "run\n");
+});
+
+test("a service that can't save, or is slow, changes nothing about the result", async (t) => {
+  t.after(() => { delete world.answers.save; });
+  const [good, bad] = [world.shop(), world.shop("t.Fail()")];
+  const { env } = await world.login();
+  const answers = {
+    "500": (response) => response.writeHead(500).end("{}"),
+    "413": (response) => response.writeHead(413).end("{}"),
+    "silence": () => {},
+  };
+  for (const [what, answer] of Object.entries(answers)) {
+    world.answers.save = answer;
+    const started = Date.now();
+    const [passed, failed] = await Promise.all([world.run(good, { env }), world.run(bad, { env })]);
+    assert.deepEqual([passed.status, passed.ran, failed.status], [0, everything, 1], `${what}: ${passed.output}`);
+    for (const { output } of [passed, failed]) {
+      assert.match(output, /could not save/, what);
+      assert.doesNotMatch(output, /no usable verdict/, what);
+    }
+    assert.ok(Date.now() - started < 30_000, what);
+  }
+});
+
+test("in a GitHub job, it asks GitHub for a login itself, for the lookup and again for saving", async (t) => {
+  const at = world.shop();
+  const { env } = await world.recorded(at, { "cart TestAdd": "passed" });
+  const asked = [];
+  const github = createServer((request, response) => {
+    asked.push([request.url, request.headers.authorization]);
+    response.end(JSON.stringify({ count: 1, value: env.DEJAVU_TOKEN }));
+  }).listen(0, "127.0.0.1");
+  await once(github, "listening");
+  t.after(() => github.close());
+  const { status, ran, output } = await world.run(at, { env: {
+    DEJAVU_URL: env.DEJAVU_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "for-this-job", ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${github.address().port}/token?api-version=2.0`,
+    GITHUB_ACTIONS: "true", GITHUB_RUN_ATTEMPT: "1", GITHUB_HEAD_REF: "agent/from-github",
+  } });
+  assert.deepEqual([status, ran, world.saved.at(-1).branch], [0, everything.slice(1), "agent/from-github"], output);
+  assert.deepEqual(asked, Array(2).fill(["/token?api-version=2.0&audience=https%3A%2F%2Fdejavu.wylynko.dev", "Bearer for-this-job"]));
+  assert.ok(!output.includes("for-this-job") && !output.includes(env.DEJAVU_TOKEN));
+});
+
+test("without a branch, as for a tag, the run is saved without one", async () => {
+  const at = world.shop();
+  at.git("checkout", "-q", "--detach");
+  await world.run(at, await world.login());
+  assert.equal("branch" in world.saved.at(-1), false);
+});
+
+test("it works inside make and npm run", async () => {
+  const script = `${join(import.meta.dirname, "../scripts/dejavu")} run --suite unit -- go test -count=1 ./...`;
+  for (const program of ["make", "npm"]) {
+    const at = world.project({
+      "cart/cart_test.go": goFile("cart", goTest("TestAdd", flaky) + goTest("TestAddTwo")),
+      Makefile: `test:\n\t${script}\n`,
+      "package.json": JSON.stringify({ scripts: { test: script } }),
+    });
+    const { env: login } = await world.login();
+    const env = { ...login, OUTSIDE: `${at.path}.outside` };
+    const args = program === "make" ? ["test"] : ["run", "test"];
+    const first = await world.run(at, { env, program, args });
+    assert.deepEqual([first.status, first.ran.length], [0, 2], first.output);
+    const second = await world.run(at, { env, program, args });
+    assert.deepEqual([second.status, second.ran], [0, []], second.output);
+    writeFileSync(env.OUTSIDE, "");
+    const failing = await world.run(at, { env: { ...env, ...(await world.login()).env }, program, args });
+    assert.notEqual(failing.status, 0, failing.output);
+  }
+});
