@@ -38,20 +38,16 @@ priv fn run(args: Vec<str>) -> u8
         passed.push(found.name.clone())
     }
     let packages = go.packages()?
-    let commands = go.commands(packages, passed)
-    let skipped: u64 = 0
-    for name in passed {
-        for package in packages { if name.starts_with("$package ") { skipped += 1 } }
-    }
-    if skipped > 0 { say("leaving out $skipped tests that passed on this code") }
+    let left_out = can_leave_out(packages, passed)
+    if left_out.len() > 0 { say("leaving out ${left_out.len()} tests that passed on this code") }
     let report = GoReport {}
     let exit: u8 = 0
-    for argv in commands {
+    for argv in go.commands(packages, left_out) {
         let code = run_tests(argv, mut report)?
         if code > exit { exit = code }
     }
     if exit == 0 && report.failed > 0 { exit = 1 }
-    finish(Verdict { exit, ran: report.ran, skipped })?
+    finish(Verdict { exit, ran: report.ran, skipped: left_out.len() })?
 }
 
 priv fn finish(v: Verdict) -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {

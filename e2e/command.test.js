@@ -89,6 +89,13 @@ test("recorded passes are left out, only in their own package, and the rest run"
   assert.deepEqual([status, ran], [0, ["cart.TestAddTwo", "cart.TestRemove", "till.TestAdd"]], output);
 });
 
+test("a recorded pass whose name could mean more in Go's -skip pattern runs, and isn't counted as left out", async () => {
+  const at = project({ "cart/cart_test.go": goFile("cart", goTest("TestAdd") + goTest("TestÉté")) });
+  const { status, ran, output } = await run(at, await login(at, { "cart TestAdd": "passed", "cart TestÉté": "passed" }));
+  assert.deepEqual([status, ran], [0, ["cart.TestÉté"]], output);
+  assert.match(output, /leaving out 1 tests/);
+});
+
 test("when everything has passed, no test runs", async () => {
   const at = shop();
   const all = Object.fromEntries(everything.map((name) => [name.replace(".", " "), "passed"]));

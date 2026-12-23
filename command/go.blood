@@ -41,17 +41,29 @@ pub fn GoTest.packages(go: GoTest) -> Vec<str>
     packages
 }
 
+/// A test to leave out.
+pub struct PassedTest { package: str, name: str }
+
+/// The recorded passes that `-skip` can name safely, in the packages about to run.
+pub fn can_leave_out(packages: Vec<str>, passed: Vec<str>) -> Vec<PassedTest> {
+    let left_out: Vec<PassedTest> = []
+    for recorded in passed {
+        let parts = recorded.split(" ")
+        if parts.len() == 2 && packages.contains(parts[0]) && is_go_name(parts[1]) {
+            left_out.push(PassedTest { package: parts[0].clone(), name: parts[1].clone() })
+        }
+    }
+    left_out
+}
+
 /// The commands to run: one for each package with passes to leave out, because `-skip` applies to
 /// every package of a command, and one for all the others.
-pub fn GoTest.commands(go: GoTest, packages: Vec<str>, passed: Vec<str>) -> Vec<Vec<str>> {
+pub fn GoTest.commands(go: GoTest, packages: Vec<str>, left_out: Vec<PassedTest>) -> Vec<Vec<str>> {
     let commands: Vec<Vec<str>> = []
     let whole: Vec<str> = []
     for package in packages {
         let names: Vec<str> = []
-        for name in passed {
-            let parts = name.split(" ")
-            if parts.len() == 2 && parts[0] == package && is_go_name(parts[1]) { names.push(parts[1].clone()) }
-        }
+        for passed in left_out { if passed.package == package { names.push(passed.name.clone()) } }
         if names.len() == 0 {
             whole.push(package.clone())
         } else {
