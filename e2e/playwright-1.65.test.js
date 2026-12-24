@@ -1,3 +1,4 @@
-import { testPlaywright } from "./playwright-cases.js";
+import { test } from "node:test";
+import { playwrightCases } from "./playwright-cases.js";
 
-testPlaywright("Playwright 1.65", "playwright-1.65/node_modules");
+for (const [name, body] of playwrightCases("Playwright 1.65", "playwright-1.65/node_modules")) test(name, body);
