@@ -46,6 +46,12 @@ RUN mkdir /usr/share/doc/gitleaks \
  && tar -xzf /tmp/gitleaks.tar.gz --no-same-owner -C /usr/share/doc/gitleaks LICENSE \
  && rm /tmp/gitleaks.tar.gz
 
+# The release that action/start installs, so that agents' test results are recorded. e2e/dev-image.test.js
+# compares them. In a folder of its own, which the tests of `dejavu` leave out of PATH.
+ARG DEJAVU_VERSION=0.3.0
+ARG DEJAVU_SHA256=746072a0d88a9e45ab024add324b6fe20d67c47d5542d3f82c4ccac29faf4e23
+ADD --checksum=sha256:${DEJAVU_SHA256} --chmod=755 https://github.com/NWylynko/deja-vu/releases/download/v${DEJAVU_VERSION}/dejavu-linux-x64 /opt/dejavu/bin/dejavu
+
 ENV BLOOD_CC=clang-16 \
     BLOOD_CACHE_DIR=/var/lib/adm-scratch/cache/blood \
     BLOOD_PKG_CACHE=/opt/deja-vu/blood-packages \
@@ -54,7 +60,7 @@ ENV BLOOD_CC=clang-16 \
     RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/var/lib/adm-scratch/cache/cargo \
     CARGO_INSTALL_ROOT=/workspace/.adm/cargo \
-    PATH=/workspace/.adm/cargo/bin:/workspace/.adm/go/bin:/usr/local/cargo/bin:/usr/local/go/bin:$PATH
+    PATH=/workspace/.adm/cargo/bin:/workspace/.adm/go/bin:/usr/local/cargo/bin:/usr/local/go/bin:/opt/dejavu/bin:$PATH
 
 # Blood and its packages, outside ~ and /workspace, because a workspace's volume hides what the image
 # has there. They belong to node, so that `scripts/blood pkg update` can add to them.
