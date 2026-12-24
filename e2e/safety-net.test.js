@@ -1,7 +1,7 @@
 // The safety net. Each fake `dejavu` below is wrong in its own way.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { everything, startWorld, until } from "./project.js";
@@ -114,4 +114,89 @@ test("safety net: no broken dejavu can make `check` say that everything passed",
     const { status, stdout, output } = await world.check(at, { tool: script === null ? null : fakeTool(script), env: { DEJAVU_HANG_LIMIT: "2" }, detached: true });
     assert.deepEqual([status, stdout], [0, "run\n"], `${what}: ${output}`);
   }));
+});
+
+// The image: a `dejavu` that claims a pass decides only where the code's own image runs.
+const digest = (character) => `sha256:${character.repeat(64)}`;
+const named = `example.com/shop-dev:1@${digest("a")}`;
+const other = `example.com/shop-dev:2@${digest("b")}`;
+const inDevImage = (devImage) => world.project({ "sub/folder/kept": "", ...(devImage !== undefined && { ".dev-image": devImage }) });
+
+/** Whether `dejavu` was used, for a test command that fails. `asked` is what `dejavu` got. */
+async function used(at, { env = {}, option = [], command = ["sh", "-c", "echo plain; exit 3"], ...more } = {}) {
+  const tool = fakeTool(`for argument; do printf '[%s]' "$argument"; done > "$ASKED"; ${verdict("dejavu-verdict-1 passed exit=0 ran=5 skipped=0")}`);
+  const asked = join(tool, "asked");
+  const result = await world.run(at, {
+    tool, args: ["run", "--suite", "unit", ...option, "--", ...command],
+    env: { ASKED: asked, DEJAVU_TOKEN: "x", ...env }, ...more,
+  });
+  const usedIt = existsSync(asked);
+  assert.equal(result.status, usedIt ? 0 : 3, result.output);
+  return { usedIt, asked: usedIt && readFileSync(asked, "utf8"), output: result.output };
+}
+
+test("dev image: dejavu is used in the image that the code names, whatever its name and tag", async () => {
+  for (const image of [named, `example.com/copy@${digest("a")}`])
+    for (const folder of ["", "sub/folder"]) assert.ok((await used(inDevImage(`${named}\n`), { env: { DEV_IMAGE: image }, folder })).usedIt, `${image} ${folder}`);
+  assert.ok((await used(inDevImage(named), { env: { DEV_IMAGE: named } })).usedIt, "without a line end");
+});
+
+test("dev image: without .dev-image nothing changes", async () => {
+  for (const env of [{}, { DEV_IMAGE: other }]) assert.ok((await used(inDevImage(), { env })).usedIt);
+});
+
+test("dev image: in another image, or an unknown one, the plain command decides", async () => {
+  const at = inDevImage(`${named}\n`);
+  for (const folder of ["", "sub/folder"]) {
+    const { usedIt, output } = await used(at, { env: { DEV_IMAGE: other }, folder });
+    assert.equal(usedIt, false);
+    assert.ok(output.includes(digest("a")) && output.includes(digest("b")), output);
+  }
+  const unknown = [undefined, "", "example.com/shop-dev:1", digest("a"), `example.com/shop-dev@${digest("a").slice(0, -1)}`, `${named}0`, `${named}\n${named}`, `${named} `];
+  for (const image of unknown) {
+    const { usedIt, output } = await used(at, { env: image === undefined ? {} : { DEV_IMAGE: image } });
+    assert.equal(usedIt, false, image);
+    assert.match(output, /DEV_IMAGE doesn't say/);
+  }
+});
+
+test("dev image: a .dev-image in doubt never counts as none", async () => {
+  const files = ["", "\n", "example.com/shop-dev:1\n", `${named}\n${named}\n`, `${named}\n\n`, `# ours\n${named}\n`, `${named}\r\n`, `${named.slice(0, -1)}\n`, `${named.toUpperCase()}\n`];
+  const doubtful = files.map((text) => inDevImage(text));
+  const folder = inDevImage();
+  mkdirSync(join(folder.path, ".dev-image"));
+  const nowhere = inDevImage();
+  symlinkSync("missing", join(nowhere.path, ".dev-image"));
+  for (const at of [...doubtful, folder, nowhere]) {
+    const { usedIt, output } = await used(at, { env: { DEV_IMAGE: named } });
+    assert.equal(usedIt, false, output);
+    assert.match(output, /\.dev-image isn't one line/);
+  }
+});
+
+test("dev image: if Git doesn't show the top of the repository, the plain command decides", async () => {
+  const at = inDevImage(`${named}\n`);
+  // As when the folder belongs to someone else, which is common in a container.
+  const { usedIt, output } = await used(at, { env: { DEV_IMAGE: named, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } });
+  assert.equal(usedIt, false);
+  assert.match(output, /Git doesn't say/);
+});
+
+test("dev image: the plain command doesn't get the login", async () => {
+  const command = ["sh", "-c", 'echo "login:$DEJAVU_TOKEN$ACTIONS_ID_TOKEN_REQUEST_TOKEN."; exit 3'];
+  const env = { DEV_IMAGE: other, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "y" };
+  assert.match((await used(inDevImage(named), { env, command })).output, /^login:\.$/m);
+});
+
+test("dev image: --outside-dev-image counts only before `--`, and dejavu never sees it", async () => {
+  const at = inDevImage(`${named}\n`);
+  const command = ["echo", "two  words", "", "*", "--outside-dev-image", "--", "a'b"];
+  const rest = command.map((argument) => `[${argument}]`).join("");
+  const { usedIt, asked } = await used(at, { option: ["--outside-dev-image", "--rerun"], command });
+  assert.ok(usedIt);
+  assert.equal(asked, `[run][--suite][unit][--rerun][--]${rest}`);
+
+  const { usedIt: without, output } = await used(at, { command: ["sh", "-c", 'printf "[%s]" "$@"; exit 3', "sh", ...command] });
+  assert.equal(without, false, "after `--` it is the test command's");
+  assert.ok(output.endsWith(rest), output);
 });
