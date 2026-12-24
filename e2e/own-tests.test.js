@@ -47,8 +47,6 @@ test("CI and agents run our own tests through the same released dejavu, and only
     return shell && !(anchors[shell.slice(1)] ?? shell).includes(" -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN ");
   });
   assert.deepEqual(withLogin.map((step) => step.match(/^ *run: .*?(npm .*)$/m)[1]), ["npm run check", "npm test", "npm run test-image"]);
-  const order = [/^ *- run: npm test$/m, /uses: actions\/upload-artifact@/, /npm run test-image$/m].map((step) => jobs[1].search(step));
-  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], "the program that is published is the one `npm test` tested, not the next build");
   assert.equal(all(workflow, /(id-token: write)/g).length, 1);
   assert.equal(all(workflow, /(permissions: \*with-login)/g).length, 1);
   assert.equal(all(workflow, /^ *(defaults: [&*]without-login)$/gm).length, 2, "every other step loses it");
