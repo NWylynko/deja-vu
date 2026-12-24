@@ -2,7 +2,7 @@
 namespace dejavu
 
 /// The release this is. The release workflow compares it with the tag.
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.3.0"
 
 /// Exit status when this command can't do its job. It never means anything about the tests.
 priv const BROKEN: u8 = 70
