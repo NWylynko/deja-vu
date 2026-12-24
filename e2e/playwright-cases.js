@@ -121,7 +121,7 @@ test.describe("serial", () => { test.describe.configure({ mode: "serial" }); ${f
   playwright("when a test is blamed for what another one did, no pass of that file is recorded", async () => {
     for (const [what, body] of Object.entries({
       "afterAll": `${fine("early")}test.afterAll(() => { if (outside) throw new Error("boom"); });\n${fine("blamed")}`,
-      "a promise nobody waited for": `test("early", () => { mark("early"); if (outside) setTimeout(() => Promise.reject(new Error("boom")), 20); });\ntest("blamed", async () => { mark("blamed"); await new Promise((resolve) => setTimeout(resolve, 300)); });\n`,
+      "a promise nobody waited for": `test("early", () => { mark("early"); if (outside) globalThis.leak = () => Promise.reject(new Error("boom")); });\ntest("blamed", async () => { mark("blamed"); globalThis.leak?.(); await new Promise((resolve) => setTimeout(resolve, 300)); });\n`,
     })) {
       const at = project({ "cart.spec.js": body, "till.spec.js": fine("opens") });
       const { env, clear } = await jam(at);
@@ -135,15 +135,15 @@ test.describe("serial", () => { test.describe.configure({ mode: "serial" }); ${f
 
   playwright("a promise left behind in one file that fails a test in the next one takes the first file's passes", async () => {
     const at = project({
-      "cart.spec.js": `${fine("early")}test("leaks", () => { mark("leaks"); if (outside) setTimeout(() => Promise.reject(new Error("boom")), 20); });\n`,
-      "till.spec.js": `test("blamed", async () => { mark("blamed"); await new Promise((resolve) => setTimeout(resolve, 300)); });\n`,
+      "cart.spec.js": `${fine("early")}test("leaks", () => { mark("leaks"); if (outside) globalThis.leak = () => Promise.reject(new Error("boom")); });\n`,
+      "till.spec.js": `test("blamed", async () => { mark("blamed"); globalThis.leak?.(); await new Promise((resolve) => setTimeout(resolve, 300)); });\n`,
     });
     const { env } = await jam(at);
     const { status, output } = await run(at, { env });
     assert.deepEqual([status, ...last()], [1, { "till.spec.js › blamed": "failed" }, "incomplete"], output);
   });
 
-  playwright("a test whose process died fails the run but isn't recorded, nor is any pass from that process", async () => {
+  playwright("a test that never finished fails the run but isn't recorded, nor is any pass from its process", async () => {
     const at = project({
       "a.spec.js": fine("same process"),
       "cart.spec.js": `${fine("early")}
@@ -151,9 +151,11 @@ test("ends with status 0", () => { mark("ends"); if (outside) process.exit(0); }
 test("is killed", () => { mark("killed"); if (outside) process.kill(process.pid, "SIGKILL"); });
 test("dies while cleaning up", () => mark("cleanup"));
 test.afterEach(({}, info) => { if (outside && info.title === "dies while cleaning up") process.kill(process.pid, "SIGKILL"); });
-test("leaves a bomb", () => { mark("bomb"); if (outside) setTimeout(() => process.exit(0), 50); });
-test("gets the bomb", async () => { mark("victim"); await new Promise((resolve) => setTimeout(resolve, 300)); });
-test("runs out of memory", () => { mark("memory"); const all = []; while (outside) all.push(new Array(1000).fill({}).map(() => ({}))); });\n`,
+test("leaves a bomb", () => { mark("bomb"); if (outside) globalThis.bomb = () => process.exit(0); });
+test("gets the bomb", async () => { mark("victim"); globalThis.bomb?.(); });
+test("runs out of memory", () => { mark("memory"); const all = []; while (outside) all.push(new Array(1000).fill({}).map(() => ({}))); });
+${fine("before the hang")}
+test("hangs", async () => { mark("hangs"); if (outside) { test.setTimeout(300); await new Promise(() => {}); } });\n`,
       "till.spec.js": fine("opens"),
     });
     const { env: login, clear } = await jam(at);
@@ -161,7 +163,7 @@ test("runs out of memory", () => { mark("memory"); const all = []; while (outsid
     const env = { ...login, NODE_OPTIONS: "--max-old-space-size=120" };
     const { status, ran, output } = await run(at, { env });
     assert.match(output, /heap out of memory/);
-    const others = ["bomb", "cleanup", "early", "ends", "killed", "memory", "same process", "victim"];
+    const others = ["before the hang", "bomb", "cleanup", "early", "ends", "hangs", "killed", "memory", "same process", "victim"];
     assert.deepEqual([status, ran, ...last()], [1, [...others, "opens"].sort(), { "till.spec.js › opens": "passed" }, "incomplete"], output);
     assert.equal((await world.check(at, { env })).stdout, "run\n");
     clear();
@@ -169,13 +171,13 @@ test("runs out of memory", () => { mark("memory"); const all = []; while (outsid
     assert.deepEqual([next.status, next.ran, last()[1]], [0, others, "complete"], `no one has to ask for a re-run: ${next.output}`);
   });
 
-  playwright("a test that hits its own time limit, or breaks in a hook, is a failure", async () => {
-    const at = project({ "cart.spec.js": `test("hangs", async () => { test.setTimeout(300); mark("hangs"); await new Promise(() => {}); });
+  playwright("a test that breaks in a hook, or whose expect gives up after its own limit, is a failure", async () => {
+    const at = project({ "cart.spec.js": `test("gives up", async () => { mark("gives up"); await expect.poll(() => 1, { timeout: 200 }).toBe(2); });
 test.describe("hooks", () => { test.beforeEach(() => { throw new Error("boom"); }); ${fine("never starts")} });
 test.describe("groups", () => { test.beforeAll(() => { throw new Error("boom"); }); ${fine("first")} });\n` });
     const { env } = await world.login();
     const { status, ran, output } = await run(at, { env });
-    assert.deepEqual([status, ran, last()[0]], [1, ["hangs"], { "cart.spec.js › hangs": "failed", "cart.spec.js › hooks › never starts": "failed", "cart.spec.js › groups › first": "failed" }], output);
+    assert.deepEqual([status, ran, last()[0]], [1, ["gives up"], { "cart.spec.js › gives up": "failed", "cart.spec.js › hooks › never starts": "failed", "cart.spec.js › groups › first": "failed" }], output);
   });
 
   playwright("with an error outside the tests, nothing is recorded", async () => {
