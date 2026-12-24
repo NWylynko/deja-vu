@@ -158,13 +158,53 @@ test("same name", () => mark("same 1")); test("same name", () => mark("same 2"))
       assert.equal(world.saved.length, saved, `${what}: any test can be to blame, so nothing is recorded`);
       assert.equal((await world.check(at, { env })).stdout, "run\n", what);
     }
-    // A test that ends the process the usual way, or never ends, fails under its own name.
-    const at = project({ "cart.test.js": `${fine("early")}test("exits", () => { process.exit(0); });\ntest("hangs", { timeout: 200 }, () => new Promise(() => {}));\n` });
+    // Vitest turns `process.exit` into an error, so that test fails under its own name.
+    const at = project({ "cart.test.js": `${fine("early")}test("exits", () => { process.exit(0); });\n` });
     const { env } = await world.login();
     const { status, output } = await run(at, { env });
-    assert.equal(status, 1, output);
-    for (const [name, outcome] of Object.entries(last()[0])) assert.equal(outcome, name.endsWith("early") ? "passed" : "failed", name);
-    assert.equal(outcomes(world.saved.at(-1))["cart.test.js > hangs"], "failed");
+    assert.deepEqual([status, last()[0]], [1, { "cart.test.js > early": "passed", "cart.test.js > exits": "failed" }], output);
+  });
+
+  vitest("a test that hits its own time limit fails the run but isn't recorded, nor is what shares its process", async () => {
+    const slow = `if (outside) await new Promise((resolve) => setTimeout(resolve, 2000));`;
+    for (const [what, hangs, config = "{}"] of [
+      ["a test", `test("hangs", { timeout: 200 }, async () => { mark("hangs"); ${slow} });`],
+      ["a test that is tried again", `test("hangs", { timeout: 200, retry: 1 }, async () => { if (!outside) mark("hangs"); ${slow} });`],
+      ["a hook", `describe("group", () => { beforeAll(async () => { mark("hangs"); ${slow} }, 200); test("inside", () => {}); });`],
+      ["a hook for each test", `describe("group", () => { beforeEach(async () => { mark("hangs"); ${slow} }, 200); test("inside", () => {}); });`],
+      ["one process for all files", `test("hangs", { timeout: 200 }, async () => { mark("hangs"); ${slow} });`, `{ isolate: false, fileParallelism: false }`],
+    ]) {
+      const at = project({
+        "vitest.config.js": `export default { test: ${config} };\n`,
+        "cart.test.js": `${fine("early")}${jammed("fails")}test("gives up", async () => { mark("gives up"); await expect.poll(() => outside, { timeout: 100 }).toBe(false); });\n${hangs}\n${jammed("late")}`,
+        "till.test.js": fine("opens"),
+      });
+      const { env, clear } = await jam(at);
+      const shared = what === "one process for all files";
+      const first = await run(at, { env });
+      assert.deepEqual([first.status, first.ran.filter((name) => name !== "hangs"), ...last()], [1, ["early", "fails", "gives up", "late", "opens"], {
+        "cart.test.js > fails": "failed", "cart.test.js > gives up": "failed", ...(!shared && { "till.test.js > opens": "passed", "till.test.js (1 tests)": "passed" }),
+      }, "incomplete"], `${what}: ${first.output}`);
+      clear();
+      const second = await run(at, { env, options: ["--rerun"] });
+      assert.deepEqual([second.status, second.ran, last()[1]], [0, ["early", "fails", "gives up", "hangs", "late", ...(shared ? ["opens"] : [])], "complete"], `${what}: ${second.output}`);
+    }
+  });
+
+  vitest("a failure that really happened is recorded, even if the process dies later", async () => {
+    const at = project({ "cart.test.js": `${fine("early")}test("fails", () => { throw new Error("wrong total"); });
+test("waits", async () => { await new Promise((resolve) => setTimeout(resolve, 1000)); });\ntest("dies", () => { process.kill(process.pid, "SIGKILL"); });\n`, "till.test.js": fine("opens") });
+    const { env } = await world.login();
+    const { status, output } = await run(at, { env });
+    assert.deepEqual([status, ...last()], [1, { "cart.test.js > fails": "failed" }, "incomplete"], output);
+  });
+
+  vitest("a test that is expected to fail is never recorded, because running out of time counts too", async () => {
+    const at = project({ "cart.test.js": `${fine("adds")}test.fails("known bug", { timeout: 200 }, async () => { mark("known bug"); await new Promise((resolve) => setTimeout(resolve, 1000)); });\n` });
+    const { env } = await world.login();
+    const { status, output } = await run(at, { env });
+    assert.deepEqual([status, ...last()], [0, { "cart.test.js > adds": "passed" }, "incomplete"], output);
+    assert.deepEqual((await run(at, { env })).ran, ["known bug"]);
   });
 
   vitest("errors that the project's config ignores still record nothing", async () => {

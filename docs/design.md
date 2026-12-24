@@ -94,6 +94,18 @@ Passes never carry over to different code, so a line number is safe. A test with
 **Recommendation: skip a recorded pass, and fail at once on a recorded failure.** The same code would only fail again.
 
 - **A failure** recorded for this code and environment stops `dejavu run` before any test starts. It names the test and the run that failed.
+- **Only a test that finished can be recorded as failed.** One that was killed, crashed, ran out of memory or reached its own time limit fails the run but gets no result, in any framework. A machine that is slow or short of memory can do that to a test that is fine, and a recorded failure would stop every later run. A crash that is the code's own fault, such as a stack overflow, looks the same from outside, so it isn't recorded either. The price: a test that really hangs reaches its limit again in every run. An assertion that gives up waiting is a failure, because that test did finish.
+- **What shares a process with a test that never finished** is in doubt too. A test before it can be the cause, and leaving that one out next time would hide the problem. So its passes aren't recorded:
+
+  | | Tests that share a process | A failure next to it |
+  | --- | --- | --- |
+  | Rust, through cargo-nextest | None, so nothing else is in doubt | Recorded |
+  | Go | A package | Recorded, if the test had ended |
+  | Node | A file | Recorded if it came before a time limit: the test that ran out of time goes on, and can break the next ones. If the process died, nothing of the file is recorded, because Node reports none of it |
+  | Vitest | A file, or every file with `isolate: false` | The same for a time limit. If a process died, no pass of the whole run is recorded, but failures are |
+  | Playwright | The tests of one worker | Recorded: after a failure, Playwright starts a new process |
+  | A command as one result | | An exit status from 126 on isn't recorded. With a lower one, we can't tell |
+
 - **Both a pass and a failure:** the failure stands, whichever came first, until someone runs the commit again on purpose.
 - **Running a commit again** is for failures that weren't the code's fault. In CI, use GitHub's "Re-run jobs" button: `dejavu` sees a run attempt above 1. In a workspace, use `dejavu run --rerun`. Both run the failed tests again and still skip the passes, and the new result replaces the old ones. An empty commit doesn't help: the code is the same.
 - **Interrupted:** only passes are saved, since stopping a run can cause failures. The rest run next time. A run that breaks without naming a test, such as a compile error, records no failure.
@@ -107,10 +119,9 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **What we don't know in Vitest,** the plain command runs: other major versions, browser mode, type checks, and coverage when something would be left out.
 - **Playwright blames a test for what another one did:** an error in `afterAll`, or a promise that an earlier test left behind. The failure is recorded, but no pass from the file that caused it.
 - **An error outside Playwright's tests,** such as in `globalTeardown`, can come from any of them, so no pass of that run is recorded.
-- **A Playwright test that never finished** gets no result, although the run fails and Playwright calls the test failed. Either its process died, or it reached its own time limit. A machine that is slow or short of memory can do that to a test that is fine, and a recorded failure would stop every later run. The passes of that process aren't recorded either: a test in it can have caused this, and leaving it out next time would hide that. An `expect` that gives up after its own limit is a failure, because that test did finish.
 - **`test.only` in Playwright:** the plain command runs, because the other tests would be missing without a word.
 - **What we don't know in Playwright,** the plain command runs: versions before 1.65 or from 2, shards, and flags such as `--grep`. With its coverage reporter, nothing is left out.
-- **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both. In Playwright, a test with a skipped step isn't recorded either, nor one that fails as expected (`test.fail`), because it can fail for another reason.
+- **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both. In Playwright, a test with a skipped step isn't recorded either, nor one that fails as expected (`test.fail`), because it can fail for another reason. The same goes for `test.fails` in Vitest, which even counts a time limit as the expected failure.
 
 ## 5. HTTP API and tables
 

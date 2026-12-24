@@ -150,37 +150,39 @@ pub fn RustTest.finish(rust: RustTest, exit: std.sys.Exit, plan: Plan, mut repor
 {
     if rust.doc_libraries != report.empty_doc_tests { report.gaps.push("the doc tests of a library didn't run or always run") }
     let xml = std.sys.Fs.read_text("${plan.folder}/junit.xml") catch { _ => "" }
-    let failed = false
     let known: Set<str> = Set.new()
     for name in plan.left_out { known.insert(name.clone()) }
     let cases = xml.split("<testcase ")
     for i in 1..cases.len() {
         report.ran += 1
-        let result = read_test_case(cases[i], mut report)
-        if result.outcome == .Failed { failed = true }
-        known.insert(result.name.clone())
+        known.insert(read_test_case(cases[i], mut report))
     }
-    if failed { report.broke = true }
     match exit {
         .Code { code: 0 } => {
             if xml.len() == 0 { report.doubt = "cargo-nextest left no report" }
         },
         // A failed test. Code that doesn't compile gives 101, but so does a crash of nextest itself.
-        .Code { code: 100 } if failed => {},
+        .Code { code: 100 } if report.broke => {},
         _ => report.doubt = "cargo-nextest couldn't run these tests",
     }
-    if report.doubt.len() == 0 && exit is .Code { code: 0 } || failed { rust.find_missing(known, plan.folder, mut report) }
+    if report.doubt.len() == 0 && exit is .Code { code: 0 } || report.broke { rust.find_missing(known, plan.folder, mut report) }
     remove_folder(plan.folder)
 }
 
 /// One `<testcase>` of a JUnit file. A `<` in a test's output is written as `&lt;`, so every tag is real.
-priv fn read_test_case(xml: str, mut report: RunReport) -> TestResult {
+/// Returns the test's name.
+priv fn read_test_case(xml: str, mut report: RunReport) -> str {
     let name = "${xml_attribute(xml, "classname")} ${xml_attribute(xml, "name")}"
     let seconds = std.num.parse_f64(xml_attribute(xml, "time")) ?? 0.0
     let result = TestResult { name, outcome: .Passed, milliseconds: (std.f64.clamp(seconds, 0.0, 2_000_000.0) * 1000.0).to_u64() }
     if xml.contains("<failure") || xml.contains("<error") {
-        result.outcome = .Failed
-        report.results.push(result.clone())
+        report.broke = true
+        if finished_every_time(xml) {
+            result.outcome = .Failed
+            report.results.push(result.clone())
+        } else {
+            report.gaps.push("${result.name} never finished: it was stopped, crashed or ran out of time")
+        }
     } else if xml.contains("<flakyFailure") {
         report.gaps.push("${result.name} passed only on a retry")
     } else if !xml.contains("\ntest result: ok. 1 passed; 0 failed; 0 ignored;") {
@@ -189,7 +191,19 @@ priv fn read_test_case(xml: str, mut report: RunReport) -> TestResult {
     } else {
         report.results.push(result.clone())
     }
-    result
+    result.name
+}
+
+/// Whether a failed test got to its end, also when it was tried again. Then its process ended with
+/// status 101 after saying so. Each test has a process of its own, so others needn't be doubted.
+priv fn finished_every_time(xml: str) -> bool {
+    let tries = xml.replace("<rerunFailure", "<failure").replace("<error", "<failure").split("<failure")
+    for i in 1..tries.len() {
+        let kind = xml_attribute(tries[i], "type")
+        if !kind.starts_with("test failure with exit code 101") { return false }
+    }
+    // The first try's output comes after the others, so they can only be counted.
+    xml.split("\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;").len() >= tries.len()
 }
 
 /// The first one, which belongs to the tag that `xml` starts in.

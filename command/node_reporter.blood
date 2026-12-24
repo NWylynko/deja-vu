@@ -6,6 +6,8 @@
 /// - Tests that were left out are reported as passed. Only `passed_on_attempt` tells them apart.
 /// - Node finds the tests to leave out by their place alone. If another test is there now, it was left
 ///   out by mistake, and `doubt` makes the command run everything again.
+/// - A test that ran out of time never finished. It goes on in the same process, and an earlier test can
+///   have caused it. So no pass of that file is recorded, nor a failure that came after it.
 ///
 /// A test at the top of a file is one result, with everything inside it.
 namespace dejavu
@@ -64,6 +66,15 @@ function* unfinished(path, closed) {
   if (Object.keys(leftOut).some((key) => key.startsWith(name + ":"))) yield line({ doubt: `${name} left out tests and didn't reach its end` });
 }
 
+// Node gives a hook's time limit as a plain text, and an error that a test threw as an object.
+const ranOut = ({ details: { error } }) => error?.failureType === "testTimeoutFailure"
+  || (error?.failureType === "hookFailed" && typeof error.cause === "string" && /^test timed out after /.test(error.cause));
+/** Whether a test at the top, the last of `parts`, got to its end with all that is inside it. */
+const finished = (parts) => {
+  const causes = parts.filter((test) => !test.passed && !/cancelled|subtestsFailed/.test(test.details.error?.failureType));
+  return !causes.some(ranOut) && (parts.at(-1).passed || causes.length > 0);
+};
+
 function* results(path, { closed, summary: { own, tests } }) {
   if (closed === "badly" || tests.length !== own) return yield* unfinished(path, closed);
   // Node numbers the tests at one place in the order they were made. For tests inside others that can
@@ -71,8 +82,11 @@ function* results(path, { closed, summary: { own, tests } }) {
   const place = (test) => `${short(test.file)}:${test.line}:${test.column}`;
   const inside = new Set(tests.filter((test) => test.nesting > 0).map(place));
   const seen = new Map();
+  const tops = tests.flatMap((test, i) => (test.nesting === 0 ? [i] : []));
+  // Where the first test is that didn't finish.
+  const stuck = tops.find((top, i) => !finished(tests.slice(i === 0 ? 0 : tops[i - 1] + 1, top + 1))) ?? Infinity;
   let notRunInside = false;
-  for (const test of tests) {
+  for (const [i, test] of tests.entries()) {
     const at = place(test);
     const number = seen.get(at) ?? 0;
     seen.set(at, number + 1);
@@ -95,7 +109,8 @@ function* results(path, { closed, summary: { own, tests } }) {
     if (notRun) yield line({ gap: `${name} was skipped or is to do` });
     else if (partly && test.passed) yield line({ gap: `a part of ${name} was skipped or is to do` });
     else if (test.file !== path || inside.has(at)) yield line({ gap: `${name} can't be told apart from other tests` });
-    else if (/cancelled/.test(test.details.error?.failureType)) yield line({ gap: `${name} was cancelled` });
+    else if (i === stuck) yield line({ gap: `${name} ran out of time or was cancelled`, failed: true });
+    else if (stuck < Infinity && (test.passed || i > stuck)) yield line({ gap: `${name} shares its process with a test that didn't finish`, failed: !test.passed });
     else yield line({ name, outcome: test.passed ? "passed" : "failed", milliseconds: Math.max(0, Math.round(test.details.duration_ms)) });
   }
 }

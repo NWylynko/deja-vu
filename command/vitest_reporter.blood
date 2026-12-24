@@ -7,6 +7,9 @@
 /// - Other tests are skipped by a setup file. The reporter adds it, because Vitest has no flag for one.
 /// - Vitest counts a file as passed that left a promise to fail. So with any error outside the tests,
 ///   no pass is recorded.
+/// - A test that ran out of time never finished. It goes on in the same process, and an earlier test can
+///   have caused it. So no pass of that file is recorded, nor a failure that came after it. With
+///   `isolate: false`, files share a process, so that goes for the other files too.
 /// - If a file breaks without naming a test while our setup file is in use, that could be our fault, and
 ///   `doubt` makes the command run everything again.
 namespace dejavu
@@ -35,6 +38,14 @@ beforeEach((context) => {
   if (leftOut.has(name)) context.skip(${JSON.stringify(NOTE)});
 });
 `;
+
+const timedOut = (errors) => (errors ?? []).some(({ message }) => /^(Test|Hook|The .+ hook) timed out (in|after) \d+ms/.test(message));
+/** Whether the test, or a hook of a group around it, ran out of time. */
+const ranOut = (test) => {
+  if (timedOut(test.result().errors)) return true;
+  for (let group = test.parent; group; group = group.parent) if (timedOut(group.errors())) return true;
+  return false;
+};
 
 export default class {
   lines = [];
@@ -105,18 +116,20 @@ export default class {
       this.say({ gap: "there was an error outside the tests", failed: !this.vitest.config.dangerouslyIgnoreUnhandledErrors });
       if (setupUsed) this.say({ doubt: "there was an error outside the tests" });
     }
+    const stuck = modules.filter((module) => [...module.children.allTests()].some(ranOut));
     for (const spec of this.specs) {
       if (this.isWhole(spec)) continue;
       const file = fileName(spec.project, relative(spec.project.config.root, spec.moduleId));
       const module = modules.find((one) => one === spec.testModule);
-      if (module) this.results(file, module, certain, setupUsed);
+      const sharesProcess = spec.project.config.isolate === false && stuck.some((one) => one !== module);
+      if (module) this.results(file, module, certain, setupUsed, sharesProcess);
       else this.say({ gap: `${file} didn't run` });
     }
     this.write();
   }
 
-  results(file, module, certain, setupUsed) {
-    const tests = [...module.children.allTests()].map((test) => ({ name: `${file} > ${test.fullName}`, ...test.result(), diagnostic: test.diagnostic() }));
+  results(file, module, certain, setupUsed, sharesProcess) {
+    const tests = [...module.children.allTests()].map((test) => ({ name: `${file} > ${test.fullName}`, ...test.result(), ranOut: ranOut(test), expectedToFail: test.options.fails, diagnostic: test.diagnostic() }));
     const ended = module.state() === "passed" || module.state() === "failed";
     const brokeAlone = [module, ...module.children.allSuites()].some((suite) => suite.errors().length > 0)
       || (!module.ok() && !tests.some((test) => test.state === "failed"));
@@ -127,11 +140,14 @@ export default class {
     if (!ended) this.say({ gap: `${file} didn't reach its end` });
 
     const clear = isClear(module.project, module.relativeModuleId);
+    let stuck = sharesProcess;
+    const neverFinished = stuck || tests.some((test) => test.ranOut);
     const passesCount = certain && ended && !brokeAlone;
     const count = new Map();
     for (const { name } of tests) count.set(name, (count.get(name) ?? 0) + 1);
     let whole = passesCount && clear && tests.length > 0;
-    for (const { name, state, note, diagnostic } of tests) {
+    for (const { name, state, note, ranOut, expectedToFail, diagnostic } of tests) {
+      stuck ||= ranOut;
       const usable = clear && count.get(name) === 1 && name.isWellFormed();
       const known = this.leftOut.has(name);
       if (note === NOTE) {
@@ -145,11 +161,15 @@ export default class {
       if (state !== "skipped") this.say({ ran: 1 });
       if (state === "failed") {
         whole = false;
-        if (usable) this.say({ name, outcome: "failed", milliseconds: milliseconds(diagnostic) });
+        if (ranOut) this.say({ gap: `${name} ran out of time`, failed: true });
+        else if (stuck) this.say({ gap: `${name} shares its process with a test that ran out of time`, failed: true });
+        else if (usable) this.say({ name, outcome: "failed", milliseconds: milliseconds(diagnostic) });
         else this.say({ gap: `${name} can't be told apart from other tests`, failed: true });
       } else if (state === "skipped") gap("was skipped or is to do");
       else if (state !== "passed") gap("didn't end");
       else if (diagnostic.retryCount > 0) gap("passed only on a retry");
+      else if (expectedToFail) gap("failed as expected, which can have another cause");
+      else if (neverFinished) gap("shares its process with a test that ran out of time");
       else if (!usable) gap("can't be told apart from other tests");
       else if (passesCount) this.say({ name, outcome: "passed", milliseconds: milliseconds(diagnostic) });
     }

@@ -2,6 +2,9 @@
 /// in each `match` here. Git, logins, lookups, failing at once, saving and the verdict are shared.
 ///
 /// A framework never says that a run was complete. It only adds reasons why it wasn't.
+///
+/// Only a test that finished may be `Failed`. One that was killed, crashed or ran out of time is a gap,
+/// and the run `broke`. Think about which passes from the same process can still be trusted.
 namespace dejavu
 
 pub enum Framework {
