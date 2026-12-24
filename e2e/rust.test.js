@@ -87,6 +87,57 @@ test("Rust: ignored tests, tests that end the process and tests that pass on a r
   assert.deepEqual(second.ran, ["exits", "flaky", "flaky"], second.output);
 });
 
+test("Rust: a test that never finished fails the run but isn't recorded, unlike the ones next to it", async () => {
+  // Every test has a process of its own, so what ends one can't touch the others.
+  const at = project({
+    "src/main.rs": "fn main() {}\n",
+    "tests/cart.rs": rustTest("adds") + rustTest("fails", `if ${outside} { panic!("wrong total") }`)
+      + rustTest("hangs", `if ${outside} { std::thread::sleep(std::time::Duration::from_secs(3600)) }`)
+      + rustTest("is_killed", `if ${outside} { std::process::Command::new("kill").args(["-9", &std::process::id().to_string()]).status().unwrap(); std::thread::sleep(std::time::Duration::from_secs(60)) }`)
+      + rustTest("aborts", `if ${outside} { std::process::abort() }`)
+      + rustTest("exits", `if ${outside} { std::process::exit(101) }`)
+      + `fn deep(n: u64) -> u64 { let a = [n; 100]; if n == u64::MAX { 0 } else { deep(n + 1) + std::hint::black_box(a)[5] } }\n`
+      + rustTest("overflows_the_stack", `if ${outside} { std::hint::black_box(deep(0)); }`)
+      + `unsafe extern "C" { fn setrlimit(what: i32, limit: *const [u64; 2]) -> i32; }\n`
+      // Without this limit on its own address space, it would take the whole machine's memory.
+      + rustTest("runs_out_of_memory", `if ${outside} { assert_eq!(unsafe { setrlimit(9, &[256 << 20; 2]) }, 0); let mut all = vec![]; loop { all.push(vec![1u8; 1 << 20]) } }`),
+    ".gitignore": "target\nCargo.lock\ncore*\n",
+    ".config/nextest.toml": `[[profile.default.overrides]]\nfilter = "test(hangs)"\nslow-timeout = { period = "1s", terminate-after = 1 }\n`,
+  });
+  const { env: login } = await world.login();
+  const env = { ...login, OUTSIDE: `${at.path}.outside` };
+  writeFileSync(env.OUTSIDE, "");
+  const first = await run(at, { env });
+  assert.match(first.output, /memory allocation of \d+ bytes failed/);
+  assert.match(first.output, /TIMEOUT/);
+  assert.deepEqual([first.status, first.ran.length, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [100, 8, { "shop::cart adds": "passed", "shop::cart fails": "failed" }, "incomplete"], first.output);
+
+  rmSync(env.OUTSIDE);
+  const second = await run(at, { env, options: ["--rerun"] });
+  assert.deepEqual([second.status, second.ran.length, world.saved.at(-1).completion], [0, 7, "complete"], second.output);
+
+  // Without a real failure next to it, nobody has to ask for a rerun.
+  const alone = project({ "src/main.rs": `fn main() {}\n${rustTest("aborts", `if ${outside} { std::process::abort() }`)}`, ".gitignore": "target\nCargo.lock\ncore*\n" });
+  writeFileSync(env.OUTSIDE, "");
+  const died = await run(alone, { env });
+  assert.deepEqual([died.status, died.ran], [100, ["aborts"]], died.output);
+  assert.equal((await world.check(alone, { env })).stdout, "run\n");
+  rmSync(env.OUTSIDE);
+  const next = await run(alone, { env });
+  assert.deepEqual([next.status, next.ran], [0, ["aborts"]], next.output);
+});
+
+test("Rust: with retries, a test is recorded as failed only if it finished every time", async () => {
+  const diesOnce = `if !${outside} { std::fs::write(std::env::var("OUTSIDE").unwrap(), "").unwrap(); std::process::abort() } panic!("wrong total")`;
+  const at = project({
+    "src/main.rs": "fn main() {}\n", "tests/cart.rs": rustTest("fails", `panic!("wrong total")`) + rustTest("dies_once", diesOnce),
+    ".gitignore": "target\nCargo.lock\ncore*\n", ".config/nextest.toml": "[profile.default]\nretries = 1\n",
+  });
+  const { env } = await world.login();
+  const { status, ran, output } = await run(at, { env: { ...env, OUTSIDE: `${at.path}.outside` } });
+  assert.deepEqual([status, ran, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [100, ["dies_once", "dies_once", "fails", "fails"], { "shop::cart fails": "failed" }, "incomplete"], output);
+});
+
 test("Rust: tests that the project's nextest settings leave out are missed", async () => {
   const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}${rustTest("slow")}`, ".config/nextest.toml": `[profile.default]\ndefault-filter = "not test(slow)"\n` });
   const { env } = await world.login();

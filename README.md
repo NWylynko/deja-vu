@@ -17,6 +17,7 @@ You need `dejavu.json` and a copy of `scripts/dejavu` in your repository, and yo
 **The action** installs the `dejavu` release it pins by version and checksum, for the steps after it. `suites` says which suites to ask about. Its output `answer` is `passed`, `run` or `failed`. **Skip a step only with `if: steps.dejavu.outputs.answer != 'passed'`**, so that anything unexpected runs the tests.
 
 - **It never holds up a pull request by itself.** If the download, the checksum, the login or the service fails, it says so and every test runs. It fails only for a recorded failure, and "Re-run jobs" runs that test again.
+- **A test that never finished isn't recorded:** it was killed, crashed, ran out of memory or reached its own time limit. The job fails, but the test runs again next time.
 - **The login** is GitHub's own, for one job, so there is no secret to store. The job needs `id-token: write`, and `contents: read` to check out.
 - **A job with that login runs the pull request's own code,** so anyone who can push a branch to your repository can record results for it, also false ones.
 - **Pull requests from forks** get no login, so all their tests run.

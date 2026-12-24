@@ -137,6 +137,27 @@ test("Go: a panic halfway names its test; the ones after it have no result", asy
   assert.deepEqual([outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [{ "cart TestA": "passed", "cart TestB": "failed" }, "incomplete"]);
 });
 
+test("Go: when a test never finished, only a failure that really happened is recorded, and no pass of that package", async () => {
+  for (const [what, dies, says] of [
+    ["time limit", `time.Sleep(time.Hour)`, /test timed out after 5s/],
+    ["time limit in a subtest", `t.Run("inside", func(t *testing.T) { time.Sleep(time.Hour) })`, /test timed out after 5s/],
+    ["killed", `syscall.Kill(os.Getpid(), syscall.SIGKILL); time.Sleep(time.Minute)`, /signal: killed/],
+    ["crash", `debug.SetMaxStack(1 << 20); var deep func(int) int; deep = func(n int) int { return deep(n+1) + 1 }; deep(0)`, /stack overflow/],
+    // Without this limit on its own address space, it would take the whole machine's memory.
+    ["out of memory", `limit := syscall.Rlimit{Cur: 1 << 30, Max: 1 << 30}; if err := syscall.Setrlimit(syscall.RLIMIT_AS, &limit); err != nil { t.Fatal(err) }; all := [][]byte{}; for { part := make([]byte, 1<<20); for i := range part { part[i] = 1 }; all = append(all, part) }`, /cannot allocate memory|out of memory/],
+  ]) {
+    const imports = [...(dies.includes("time.") ? ["time"] : []), ...(dies.includes("syscall.") ? ["syscall"] : []), ...(dies.includes("debug.") ? ["runtime/debug"] : [])];
+    const at = world.project({
+      "cart/cart_test.go": goFile("cart", goTest("TestEarly") + goTest("TestFails", `t.Error("wrong total")`) + goTest("TestDies", dies) + goTest("TestLate"), imports),
+      "till/till_test.go": goFile("till", goTest("TestPay")),
+    }, { unit: { ...unit, command: ["go", "test", "-timeout=5s", "./..."] } });
+    const { env } = await world.login();
+    const { status, output, ran } = await world.run(at, { env, command: ["go", "test", "-timeout=5s", "./..."] });
+    assert.match(output, says, what);
+    assert.deepEqual([status, ran, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [1, ["cart.TestDies", "cart.TestEarly", "cart.TestFails", "till.TestPay"], { "cart TestFails": "failed", "till TestPay": "passed" }, "incomplete"], `${what}: ${output}`);
+  }
+});
+
 test("Go: a package that breaks without naming a test records nothing of itself", async () => {
   const broken = {
     "doesn't compile": goTest("TestA") + goTest("TestB", "undefined()"),

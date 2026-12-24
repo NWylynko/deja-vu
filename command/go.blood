@@ -135,6 +135,10 @@ pub struct GoReader {
     /// Output of tests that haven't ended, by test.
     pending: Map<str, str> = Map.new(),
     started: Set<str> = Set.new(),
+    /// Tests that started and have no result yet, with their package.
+    unfinished: Map<str, str> = Map.new(),
+    /// Packages whose process died, or ran out of time, during a test. Any test before it can be the cause.
+    died: Set<str> = Set.new(),
     /// Tests that Go started twice: two results under one name.
     twice: Set<str> = Set.new(),
     /// Tests with a subtest that was skipped. Go still says that they passed.
@@ -169,11 +173,13 @@ pub fn read_go_line(line: str, mut report: RunReport) -> str {
     }
     if action == "run" {
         if report.go.started.contains(key) { report.go.twice.insert(key.clone()) }
-        report.go.started.insert(key)
+        report.go.started.insert(key.clone())
+        report.go.unfinished.insert(key, package)
         return ""
     }
     if action != "pass" && action != "skip" && action != "fail" { return "" }
     let output = report.go.pending.remove(key) ?? ""
+    report.go.unfinished.remove(key)
     if action == "skip" {
         report.gaps.push("$key was skipped")
         return ""
@@ -203,6 +209,7 @@ priv fn read_package_event(event: std.json.Value, action: str, package: str, mut
     } else if action == "fail" {
         report.broke = true
         report.go.ended.insert(package.clone())
+        if report.go.unfinished.values().contains(package) { report.go.died.insert(package.clone()) }
         if !report.go.named_failure.contains(package) {
             report.go.nameless_failure.insert(package.clone())
             report.gaps.push("$package failed without naming a test")
@@ -225,6 +232,8 @@ pub fn GoTest.finish(go: GoTest, mut report: RunReport) -> str {
     for result in report.results {
         if report.go.twice.contains(result.name) {
             report.gaps.push("two tests are called ${result.name}")
+        } else if result.outcome == .Passed && report.go.died.contains(package_of(result.name)) {
+            report.gaps.push("${result.name} shares its process with a test that never finished")
         } else if !report.go.nameless_failure.contains(package_of(result.name)) {
             // In a package that broke without naming a test, any test can be the cause.
             kept.push(result.clone())

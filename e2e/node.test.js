@@ -130,6 +130,54 @@ test("Node: a file that breaks without naming a test records nothing of itself",
   }
 });
 
+test("Node: a test that hits its own time limit fails the run but isn't recorded, nor is what shares its process", async () => {
+  const slow = `if (outside) await new Promise((resolve) => setTimeout(resolve, 2000));`;
+  const limit = `{ timeout: 200 }`;
+  for (const [what, hangs] of Object.entries({
+    "a test": `test("hangs", ${limit}, async () => { mark("hangs"); ${slow} });`,
+    "a test inside another": `test("hangs", async (t) => { mark("hangs"); await t.test("inside", ${limit}, async () => { ${slow} }); });`,
+    "next to a failure in the same group": `describe("hangs", () => { it("inside", ${limit}, async () => { mark("hangs"); ${slow} }); it("fails", () => { if (outside) throw new Error("wrong"); }); });`,
+    "a whole group": `describe("hangs", ${limit}, () => { it("inside", async () => { mark("hangs"); ${slow} }); });`,
+    "a hook": `describe("hangs", () => { before(async () => { mark("hangs"); ${slow} }, ${limit}); it("inside", () => {}); });`,
+    "a hook for each test": `describe("hangs", () => { beforeEach(async () => { mark("hangs"); ${slow} }, ${limit}); it("inside", () => {}); });`,
+  })) {
+    const at = project({
+      "cart.test.mjs": `import { beforeEach } from "node:test";\ntest("early", () => mark("early"));
+test("fails", () => { mark("fails"); if (outside) throw new Error("wrong total"); });
+test("gives up", async (t) => { mark("gives up"); await t.waitFor(() => { if (outside) throw new Error("not yet"); }, { timeout: 100 }); });
+${hangs}\ntest("late", () => { mark("late"); if (outside) throw new Error("still busy"); });\n`,
+      "till.test.mjs": `test("opens", () => mark("opens"));\n`,
+    });
+    const { env: login } = await world.login();
+    const env = { ...login, OUTSIDE: `${at.path}.outside` };
+    writeFileSync(env.OUTSIDE, "");
+    const first = await run(at, { env });
+    assert.deepEqual([first.status, first.ran, titles(world.saved.at(-1)), world.saved.at(-1).completion], [1, ["early", "fails", "gives up", "hangs", "late", "opens"],
+      { "cart.test.mjs fails": "failed", "cart.test.mjs gives up": "failed", "till.test.mjs opens": "passed" }, "incomplete"], `${what}: ${first.output}`);
+    rmSync(env.OUTSIDE);
+    const second = await run(at, { env, options: ["--rerun"] });
+    assert.deepEqual([second.status, second.ran, world.saved.at(-1).completion], [0, ["early", "fails", "gives up", "hangs", "late"], "complete"], `${what}: ${second.output}`);
+  }
+});
+
+test("Node: a file whose process crashed or ran out of memory records nothing, and a failure in another file still counts", async () => {
+  for (const [what, dies] of Object.entries({
+    "a crash": `process.abort();`,
+    "out of memory": `const all = []; for (;;) all.push(new Array(1000).fill({}).map(() => ({})));`,
+  })) {
+    const at = project({
+      "cart.test.mjs": `test("early", () => mark("early"));\ntest("fails", () => { throw new Error("wrong total"); });\ntest("dies", () => { mark("dies"); ${dies} });\n`,
+      "till.test.mjs": `test("opens", () => mark("opens"));\ntest("jams", () => { throw new Error("jammed"); });\n`,
+      ".gitignore": "core*\n",
+    });
+    const { env } = await world.login();
+    // Without this limit, running out of memory would take the whole machine's.
+    const { status, ran, output } = await run(at, { env: { ...env, NODE_OPTIONS: "--max-old-space-size=60" } });
+    if (what === "out of memory") assert.match(output, /heap out of memory/);
+    assert.deepEqual([status, ran, titles(world.saved.at(-1)), world.saved.at(-1).completion], [1, ["dies", "early", "opens"], { "till.test.mjs opens": "passed", "till.test.mjs jams": "failed" }, "incomplete"], `${what}: ${output}`);
+  }
+});
+
 test("Node: when Node fails without naming a test, the plain command decides and nothing is recorded", async () => {
   // Node writes the rerun file at the very end, which fails if a test put a folder in its place.
   const inTheWay = `import { mkdirSync, rmSync } from "node:fs";
