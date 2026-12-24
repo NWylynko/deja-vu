@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node check.js"
+    "check": "./run-check"
   },
   "devDependencies": {
     "@seriousme/openapi-schema-validator": "2.12.0",

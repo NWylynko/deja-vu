@@ -13,29 +13,25 @@ jobs:
   # Everything that runs code from the repository or its packages, without permission to publish.
   build:
     runs-on: ubuntu-24.04
+    # The same image as in contract.yml, which explains this.
+    container:
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4b7ec3004c8c@sha256:b93e8c22bba402b3284c5d37ccc2dd143e98feeb67ea8a0bc3218df179a588d3
+      options: --init
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: setpriv --reuid=node --regid=node --init-groups env HOME=/home/node bash -e {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: |
+          install -d /workspace
+          chown -R node:node . /workspace /var/lib/adm-node-cache /var/lib/adm-scratch
+        shell: bash -e {0}
       - name: The tag is on main
         run: git merge-base --is-ancestor HEAD origin/main
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 1.27.5
-          cache: false
-      - name: Rust and cargo-nextest, pinned
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-          curl --fail --silent --show-error --location --proto '=https' --output "$RUNNER_TEMP/nextest.tar.gz" \
-            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz
-          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check --quiet
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C ~/.cargo/bin
-      - run: scripts/blood pkg fetch
       - run: scripts/blood check
       - run: scripts/build
       - name: The tag is the command's own version
@@ -46,8 +42,7 @@ jobs:
           newest="$(objdump -T build/dejavu | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
           echo "$newest"
           test "$(printf '%s\n' "$newest" GLIBC_2.36 | sort -V | tail -1)" = GLIBC_2.36
-      - run: npm ci --ignore-scripts
-        working-directory: e2e
+      # Without `dejavu`, so every test runs.
       - run: npm test
         working-directory: e2e
       - run: |

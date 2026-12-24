@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "./run-tests"
+    "test": "./run-tests",
+    "test-image": "./released-dejavu run --suite service-image -- node service-image.js"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",

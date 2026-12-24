@@ -64,7 +64,7 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **Settings from outside,** such as `NODE_OPTIONS`, `RUSTFLAGS` or `NEXTEST_*`, are treated like `GOFLAGS`.
   - **The version of cargo-nextest** isn't compared. It only starts the tests; the code and Rust's version decide what they are.
   - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
-- **What Git ignores isn't compared either:** installed packages and builds can belong to older code. A test command should make them again from the commit first, as `e2e/run-tests` does here.
+- **What Git ignores isn't compared either:** installed packages and builds can belong to older code. A test command should make them again from the commit first, as `e2e/prepare` does here.
 - **The image and other installed tools are not compared,** so each project has to keep development and CI the same. The best way is one image, pinned by digest, for both. If they differ, a test that passed in one place is skipped in the other, although it might have failed there. And a test that fails in only one place stops the other too.
 
 **What makes a Playwright pass worth less than a unit test's.** The browser, a server and pictures are part of it, and not all of them are in the Git tree.
