@@ -1,12 +1,26 @@
 /// `DELETE /v1/branches/{name}`: starts the day after which the branch's runs are removed.
 namespace dejavu_service
 
+/// Also gives what the log says about it. The repository's ID there is GitHub's, as its operator knows it.
+priv const MARK_RUNS: str = """
+with marked as (
+  update runs set branch_deleted_at = now()
+  where repository_id = $1::bigint and branch = $2 and branch_deleted_at is null
+  returning 1
+)
+select github_id::text, (select count(*) from marked)::text from repositories where id = $1::bigint
+"""
+
 pub fn mark_branch_deleted(mut db: pg.Conn, repository: str, encoded_name: str)
-    needs { std.sys.Net, std.sys.Poll } fails { pg.Error, InvalidRequest }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { pg.Error, InvalidRequest }
 {
     let name = ""
     std.url.decode_segment(encoded_name, mut name) catch { _ => fail InvalidRequest { message: "the branch name can't be read" } }
     check_branch(name)?
-    let _ = db.exec("update runs set branch_deleted_at = now() where repository_id = $1::bigint and branch = $2 and branch_deleted_at is null",
-        [pg.Param.text(repository), pg.Param.text(name)], 12, .Auto)?
+    let marked = db.query(MARK_RUNS, [pg.Param.text(repository), pg.Param.text(name)], 12, .Auto)?.rows
+    for row in marked {
+        let github_id = cell(row[0])
+        let count = cell(row[1])
+        std.sys.Stdio.eprintln("branch deleted: marked $count runs of repository $github_id")
+    }
 }
