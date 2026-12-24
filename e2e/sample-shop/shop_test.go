@@ -2,7 +2,10 @@
 // service and the action, not this repository.
 package shop
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func total(prices ...int) int {
 	sum := 0
@@ -19,6 +22,10 @@ func TestAdd(t *testing.T) {
 }
 
 func TestPay(t *testing.T) {
+	// TRIAL ONLY, never merge: fails until someone uses "Re-run jobs".
+	if os.Getenv("GITHUB_RUN_ATTEMPT") == "1" {
+		t.Fatal("this failure is on purpose")
+	}
 	if got := total(); got != 0 {
 		t.Fatalf("an empty cart costs %d", got)
 	}
