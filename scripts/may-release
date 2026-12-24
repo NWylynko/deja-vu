@@ -1,0 +1,23 @@
+#!/bin/sh
+# Answers `yes` if COMMIT may become the service's next release, and `no` if it is released already or
+# `latest` holds something newer. Only the label of `latest` says what the last release was.
+#
+#   scripts/may-release COMMIT      needs the full history, and skopeo
+set -eu
+commit=$1
+label=org.opencontainers.image.revision # .github/workflows/service-release.yml writes it
+
+released=$(skopeo inspect --format "{{index .Labels \"$label\"}}" docker://ghcr.io/nwylynko/deja-vu-service:latest)
+if ! git cat-file -e "$released^{commit}"; then
+  echo "may-release: \`latest\` says it was made from \`$released\`, which isn't a commit here" >&2
+  exit 1
+fi
+if [ "$released" = "$commit" ]; then
+  echo "may-release: $commit is released already" >&2
+  echo no
+elif git merge-base --is-ancestor "$released" "$commit"; then
+  echo yes
+else
+  echo "may-release: \`latest\` was made from $released, which $commit doesn't contain, and it never moves back" >&2
+  echo no
+fi

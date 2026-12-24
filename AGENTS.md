@@ -64,20 +64,20 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 | `real-service.yml`: `sample-without-answer` | Always runs: it shows that every test runs when nothing answers |
 | `action` and `action-without-login` | Always run: they test the action's own steps, which `dejavu` can't start, with GitHub's login, a download and a published image. None of those is in the commit, so an old pass proves nothing |
 | `dev-image.yml`: the smoke test | Always runs: it tests a new image, and `dejavu` doesn't compare images |
-| `release.yml` | Always runs, like everything on main |
+| `release.yml` and `service-release.yml` | Always run, like everything on main |
 
 **What else always runs:** `scripts/blood check` and the build. They aren't tests.
 
 - **In a workspace,** put the `dejavu` release that `contract.yml` installs on `PATH`, and set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
 - **All of it takes about 17 minutes in a workspace with two processors,** because Node then runs one file at a time. Three at a time made a test run out of time there, so leave that to Node.
-- **main, tags and releases run every test:** they never install `dejavu`. `service-image` publishes only after main's full run.
+- **main, tags and releases run every test:** they never install `dejavu`.
 - **Each command makes everything again that Git ignores and its tests use,** `node_modules/` and `build/`, because `dejavu` can't see that they are old. Add to `e2e/prepare` whatever else the tests start to use. Blood checks `.blood/` against `package.lock` itself.
 - **`service-image` never counts without testing the image.** If it can't build the image, or the image can't reach the tests' network, it ends with 126, and `dejavu` records neither a pass nor a failure. Keep that for anything that can go wrong before the tests start.
 - **Call `test()` in the test file itself.** A test that a shared file makes is never recorded, and then the suite never counts as passed. A skipped test does the same.
 - **It uses a released `dejavu`,** never the one from the pull request, which could leave out its own tests. The action is pinned by commit in `contract.yml`, and `e2e/released-dejavu` is `scripts/dejavu` of that same commit. Change both together; a test compares the commits they name.
 - **When the dev image brings another Node,** change each `language` in `dejavu.json`. Until then every test runs and the log says why.
 - **A pull request's own commit is tested,** not its merge with main. If it is behind main, the two are first tested together on main, after the merge. We accept that.
-- **What it can't prove:** if the released version wrongly leaves tests out, a pull request doesn't show it. main's full run does, before anything is published.
+- **What it can't prove:** if the released version wrongly leaves tests out, a pull request doesn't show it. main's full run does, and so does the one before each release.
 
 **When Déjà vu itself is wrong,** a pull request can still merge:
 
@@ -87,7 +87,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 
 ### The dev image
 
-Agents, `contract`, `service-and-command` and `release.yml` use the same image, so a commit passes or fails the same way for all. To try a change to it, commit it, then:
+Agents, `contract`, `service-and-command` and both releases use the same image, so a commit passes or fails the same way for all. To try a change to it, commit it, then:
 
 ```sh
 docker build -f dev-image/Dockerfile -t dejavu-dev-image .
@@ -98,12 +98,29 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 
 - **Rebuild the image on every `adm update`,** because workspaces on it otherwise get the old agent runtime and Claude Code. That is one line in `dev-image/Dockerfile`: the tag and digest of `adm-code` for the release the cluster now runs. The maintainer starts it when the cluster moves.
 - **CI uses the published image, by digest,** also on a pull request that changes the image. So a check that needs a new tool takes two pull requests: first the image, then, once `main` has published it, the new digest together with the check. Don't install the tool in the job instead.
-- **Whoever changes the image updates the digest,** in a small pull request after `main` has published it. The `publish-dev-image` job prints the tag and digest for `contract.yml` and `release.yml`; a test fails if they differ.
+- **Whoever changes the image updates the digest,** in a small pull request after `main` has published it. The `publish-dev-image` job prints the tag and digest for `contract.yml`, `release.yml` and `service-release.yml`; a test fails if they differ.
 - **Nothing rebuilds the image for security updates by itself.** They come in only when it is rebuilt for another reason, usually the next ADM release.
 
-### Releases and pull requests
+### Releases
 
-To release the command, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own. That pull request also changes the version that `.github/workflows/action.yml` expects, so it needs the `workflows-reviewed` label.
+**A merge to main moves no release tag.** Only the dev image is published after a merge, because CI pins it by digest and production doesn't use it.
+
+**The service** is released at most every six hours, at 05:15, 11:15, 17:15 and 23:15 UTC, by `service-release.yml`:
+
+1. It takes the newest commit on main. If `latest` was made from that commit, it stops there. The image's `revision` label is the only record of the last release.
+2. It runs every test on that commit, without `dejavu`. If one fails, nothing is released, and the next run tries the commit that is newest by then.
+3. It puts the program it tested in the image, and publishes that as `<commit>`, `release-<date>-<time>` and `latest`. The digest is in the run's summary. The maintainer passes it on: production pins the digest, and nothing here deploys.
+
+- **Something urgent:** merge it, then run the workflow by hand on `main` with a reason. It runs the same tests, and everything else on main goes along.
+- **`latest` never moves back,** also when an old run is started again. To undo a release, revert on main and release that.
+- **Delete no published image.** Production pins them by digest.
+- **`latest` can be six hours behind main,** and longer after a failed run. Nothing here uses it: the `action` check pins its image by digest.
+- **The `action` checks aren't part of a release.** They test the action and an image that is already published, and run on main after each merge.
+- **GitHub can start a scheduled run late or drop it,** and turns the schedule off after 60 days without activity in the repository. Turn it on again on the workflow's page.
+
+**The command** has its own releases, and the schedule never makes one. To release it, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own. That pull request also changes the version that `.github/workflows/action.yml` expects, so it needs the `workflows-reviewed` label.
+
+### Pull requests
 
 Six checks run on every pull request. Don't rename their jobs, because `main` can require them by name.
 
@@ -139,7 +156,7 @@ Anyone can open a pull request, so treat each one as untrusted.
 
 - Pin every action to a full commit SHA, with its version in a comment.
 - Give workflows `contents: read` and nothing more unless a job needs it. Only `action`, `contract`, `service-and-command` and the two workflows with the real service have `id-token: write`. In `contract` and `service-and-command`, only the action and the commands that run a suite through `dejavu` get the login, and no install, build or test sees it. Check out with `persist-credentials: false`.
-- `service-image` publishes the service's image, only from `main` and only after the tests. It puts the tested program in the image instead of building it again.
+- Only the `publish` job of `service-release.yml` publishes the service's image, only from `main` and only after the tests. It puts the tested program in the image instead of building it again.
 - Never use `pull_request_target`, and never give a pull request job a secret.
 
 Work on a branch and open a pull request. `main` is protected.

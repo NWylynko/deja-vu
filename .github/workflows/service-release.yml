@@ -1,0 +1,127 @@
+name: service-release
+
+# Publishes the service's image four times a day, after every test has run on that exact commit. A merge
+# to main publishes nothing. "Releases" in AGENTS.md explains it. See also "CI rules" there.
+on:
+  schedule:
+    - cron: "15 5,11,17,23 * * *"
+  # For something urgent. It runs the same tests first.
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: What can't wait for the next release
+        type: string
+        required: true
+
+permissions: {}
+
+# One at a time, and one that has started is never cut off.
+concurrency:
+  group: service-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The commit is the newest one on main when the run was made. Nothing merged later changes it.
+  pick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.pick.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: pick
+        env:
+          REASON: ${{ inputs.reason }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ -n "$(printf %s "$REASON" | tr -d '[:space:]')" ] || { echo "::error::An urgent release needs a reason."; exit 1; }
+            printf 'Urgent: %s\n\n' "$REASON" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          answer=$(scripts/may-release "$GITHUB_SHA")
+          echo "release=$answer" >> "$GITHUB_OUTPUT"
+          [ "$answer" = yes ] || echo "Nothing to release: \`latest\` already has \`$GITHUB_SHA\` or something newer." >> "$GITHUB_STEP_SUMMARY"
+
+  # Never installs `dejavu`, so nothing is left out. contract.yml explains the image and the users.
+  test:
+    needs: pick
+    if: needs.pick.outputs.release == 'yes'
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4b7ec3004c8c@sha256:b93e8c22bba402b3284c5d37ccc2dd143e98feeb67ea8a0bc3218df179a588d3
+      options: --init
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: setpriv --reuid=node --regid=node --init-groups env HOME=/home/node bash -e {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          install -d /workspace
+          chown -R node:node . /workspace /var/lib/adm-node-cache /var/lib/adm-scratch
+        shell: bash -e {0}
+      - run: scripts/blood check
+      - run: npm run check
+        working-directory: contract
+      - run: npm test
+        working-directory: e2e
+      # Before the next step, which builds again: `publish` takes the program that was tested above.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dejavu-service
+          path: build/dejavu-service
+          if-no-files-found: error
+          retention-days: 7
+      - run: setpriv --reuid=node --regid=node --groups="$(stat -c %g /var/run/docker.sock)" npm run test-image
+        working-directory: e2e
+        shell: env HOME=/home/node bash -e {0}
+        env:
+          SERVICE_IMAGE_NETWORK: container:${{ job.container.id }}
+
+  # Only this job may publish, and only from main. It puts the tested program in the image, and builds
+  # nothing again.
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dejavu-service
+          path: build/
+      # Again, because this can be an old run whose failed jobs are run again.
+      - name: Nothing newer has been released
+        run: test "$(scripts/may-release "$GITHUB_SHA")" = yes
+      - name: Build and push
+        env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/nwylynko/deja-vu-service
+        run: |
+          set -euo pipefail
+          release="release-$(date -u +%Y%m%d-%H%M)"
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build -f service/Dockerfile \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:$release" -t "$IMAGE:latest" build
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:$release"
+          docker push "$IMAGE:latest"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:latest")
+          echo "Released \`$GITHUB_SHA\` as \`$release\`: \`$digest\`" | tee -a "$GITHUB_STEP_SUMMARY"
