@@ -68,7 +68,6 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 
 **What else always runs:** `scripts/blood check` and the build. They aren't tests.
 
-
 - **In a workspace,** put the `dejavu` release that `contract.yml` installs on `PATH`, and set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
 - **All of it takes about 17 minutes in a workspace with two processors,** because Node then runs one file at a time. Three at a time made a test run out of time there, so leave that to Node.
 - **main, tags and releases run every test:** they never install `dejavu`. `service-image` publishes only after main's full run.

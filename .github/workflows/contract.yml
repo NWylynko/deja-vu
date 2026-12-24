@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 
-# Every job runs in the image that agents work in, so it installs no tools. By digest, so that nothing
+# Both jobs with tests run in the image that agents work in, so they install no tools. By digest, so that nothing
 # published later changes what runs here. "The dev image" in AGENTS.md says who updates it.
 #
 # A pull request leaves out the tests that Déjà vu knows have passed on its commit. main runs them all,
@@ -86,7 +86,13 @@ jobs:
         shell: *with-login-as-node
         env:
           DEJAVU_URL: https://dejavu.wylynko.dev
-      # Builds the image from the same program and plays the contract's cases against it, if that hasn't
+      # Before the next step, which builds again: `service-image` publishes the program that was tested above.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x64
+          path: build/
+          retention-days: 7
+      # Builds the image and plays the contract's cases against it, if that hasn't
       # passed on this commit. A workspace can't, so the pass always comes from here.
       # The runner's Docker starts it, in this container's network, where the tests' Postgres is.
       - run: setpriv --reuid=node --regid=node --groups="$(stat -c %g /var/run/docker.sock)" npm run test-image
@@ -95,11 +101,6 @@ jobs:
         env:
           DEJAVU_URL: https://dejavu.wylynko.dev
           SERVICE_IMAGE_NETWORK: container:${{ job.container.id }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-x64
-          path: build/
-          retention-days: 7
 
   # Publishes the image, with the exact program the job above tested. Only from main.
   service-image:
