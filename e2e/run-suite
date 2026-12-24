@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs one of our own suites: e2e/run-suite NAME -- COMMAND
+#
+# In a workspace and for a pull request through the released `dejavu`, which leaves out what has passed on
+# this commit. Anywhere else on GitHub, so on main and for a release, only the plain command: `dejavu` is in
+# the dev image, and a wrong answer from it may not leave a test out there.
+set -eu
+
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_EVENT_NAME:-}" != pull_request ]; then
+  echo "This isn't a pull request, so every test runs, without dejavu. Nothing is left out."
+  shift 2
+  unset DEJAVU_TOKEN DEJAVU_URL ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+  exec "$@"
+fi
+exec "$(dirname "$0")/released-dejavu" run --suite "$@"

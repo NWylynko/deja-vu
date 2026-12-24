@@ -1,6 +1,6 @@
 #!/bin/sh
-# `npm test`: every end-to-end test, or only the files given. Through the released `dejavu`, if it is
-# installed, which leaves out what has passed on this commit. AGENTS.md, "Déjà vu on its own tests".
+# `npm test`: every end-to-end test, or only the files given. Through ./run-suite, which leaves out what has
+# passed on this commit, but never on main. AGENTS.md, "Déjà vu on its own tests".
 #
 # `dejavu` compares only what is committed, so ./prepare makes the rest again from the commit first.
 set -eu
@@ -15,4 +15,4 @@ done
 
 ./prepare
 # Only this command may log in to Déjà vu.
-exec ./released-dejavu run --suite e2e -- node --test --test-concurrency=2 --test-timeout=90000 "$@"
+exec ./run-suite e2e -- node --test --test-concurrency=2 --test-timeout=90000 "$@"
