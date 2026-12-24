@@ -127,6 +127,7 @@ Six checks run on every pull request. Don't rename their jobs, because `main` ca
 - **`contract`:** in the dev image, the command above.
 - **`service-and-command`:** in the dev image, builds both programs, runs their tests, and tries the service's image.
 - **`action`:** runs the action and the released command on GitHub, with its real login, against the published service image. Skipped for forks, which get no login.
+  Its pinned image still lets a pull request mark a branch as deleted. An image released after DEJA-25 refuses that, so whoever updates the digest changes the step `deleted-branch` with it: it must fail, and no run may be marked.
 - **`action-without-login`:** what a fork gets.
 - **`gitleaks`:** looks for secrets in the full history. If it finds a real one, tell the maintainer, who replaces it; deleting it in a later commit doesn't help. Never repeat the value anywhere.
 - **`workflows-reviewed`:** fails when a pull request changes `.github/workflows/` without the `workflows-reviewed` label. The maintainer reads the change and adds the label, which starts the check again. Agents never label their own pull request. The label stays after later pushes, so remove it if the workflows change again.

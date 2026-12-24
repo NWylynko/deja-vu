@@ -2,6 +2,7 @@ name: Déjà vu, deleted branch
 description: Tells Déjà vu that a branch was deleted, so that its results are removed a day later.
 
 # examples/deleted-branches.yml shows the workflow. The job needs `id-token: write`, and nothing else.
+# The service accepts GitHub's login for this only from the event `delete`.
 
 inputs:
   branch:

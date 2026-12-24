@@ -110,9 +110,9 @@ export async function startService({ issuer: issuerOptions, settings: moreSettin
       return { status: response.status, headers: response.headers, body: text && JSON.parse(text) };
     },
 
-    /** `run` is the body of `POST /v1/runs`. */
+    /** `run` is the body of `POST /v1/runs`. The login is that of a pull request from its branch. */
     async saveRun(repository, run) {
-      const { status, body } = await running.call("POST", "/v1/runs", { token: issuer.token(repository), body: JSON.stringify(run) });
+      const { status, body } = await running.call("POST", "/v1/runs", { token: issuer.token(repository, { claims: { head_ref: run.branch } }), body: JSON.stringify(run) });
       if (status !== 201) throw new Error(`saving a run got ${status}: ${JSON.stringify(body)}`);
       return body;
     },

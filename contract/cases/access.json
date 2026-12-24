@@ -560,5 +560,485 @@
         "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
       }
     ]
+  },
+  {
+    "name": "A pull request's login saves only under its own branch",
+    "rules": ["github-branch"],
+    "steps": [
+      {
+        "login": "github-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart-2",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent%2Fcart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      },
+      {
+        "login": "github-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000005", "recordedAt": "{{*}}"}}
+      }
+    ]
+  },
+  {
+    "name": "The login of a push, a run by hand or a schedule saves only under the branch it runs on",
+    "rules": ["github-branch"],
+    "steps": [
+      {
+        "login": "github-push",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-manual",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-manual",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "1.0",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-schedule",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      },
+      {
+        "login": "github-push",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000005", "recordedAt": "{{*}}"}}
+      },
+      {
+        "login": "github-manual",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "release/1.0",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000006", "recordedAt": "{{*}}"}}
+      },
+      {
+        "login": "github-schedule",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000007",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000007", "recordedAt": "{{*}}"}}
+      }
+    ]
+  },
+  {
+    "name": "A tag's login saves only without a branch, also when the tag is called main",
+    "rules": ["github-branch"],
+    "steps": [
+      {
+        "login": "github-tag",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      },
+      {
+        "login": "github-tag",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000002", "recordedAt": "{{*}}"}}
+      }
+    ]
+  },
+  {
+    "name": "A repository token saves under any branch",
+    "rules": ["github-branch"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000002", "recordedAt": "{{*}}"}}
+      },
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000003", "recordedAt": "{{*}}"}}
+      }
+    ]
+  },
+  {
+    "name": "A GitHub token whose event or branch is missing or empty is refused",
+    "rules": ["github-branch-claims"],
+    "steps": [
+      {
+        "login": "github-no-event",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 401, "headers": {"WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-no-ref",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "main",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 401, "headers": {"WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-empty-ref",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 401, "headers": {"WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-empty-branch",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 401, "headers": {"WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-no-head-ref",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 401, "headers": {"WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}
+      },
+      {
+        "login": "github-empty-head-ref",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [{"name": "example.com/shop/cart TestAdd", "outcome": "passed", "milliseconds": 12}]
+        },
+        "expect": {"status": 401, "headers": {"WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}
+      },
+      {"login": "github-no-event", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 401, "headers": {"WWW-Authenticate": "Bearer"}, "body": {"code": "unauthorized", "message": "{{*}}"}}},
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      }
+    ]
+  },
+  {
+    "name": "Only the delete event's login can mark a branch as deleted",
+    "rules": ["github-delete-event"],
+    "steps": [
+      {"login": "github-a", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}},
+      {"login": "github-push", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}},
+      {"login": "github-manual", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}},
+      {"login": "github-schedule", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 403, "body": {"code": "forbidden", "message": "{{*}}"}}},
+      {"login": "github-delete", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 204}},
+      {"login": "token-a", "method": "DELETE", "path": "/v1/branches/agent%2Fcart", "expect": {"status": 204}}
+    ]
   }
 ]

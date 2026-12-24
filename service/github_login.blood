@@ -21,8 +21,10 @@ priv const KEYS_FRESH_NS: u64 = 60_000_000_000
 
 pub struct Unavailable { reason: str }
 
-/// The GitHub ID of the repository whose workflow this token was made for.
-pub fn check_github_token(github: GithubLogin, token: str) -> i64
+/// The job a token was made for. `branch` is the only one it may save under. A tag has none.
+pub struct GithubJob { repository_id: i64, event: str, branch: Option<str> }
+
+pub fn check_github_token(github: GithubLogin, token: str) -> GithubJob
     needs { std.sys.Clock, std.sys.Process, std.sys.Stdio, LibCrypto } fails { Refused, Unavailable }
 {
     let parts = split_token(token)?
@@ -126,15 +128,26 @@ pub fn signing_key_id(header: str) -> str fails { Refused } {
     text(json, "kid")?
 }
 
-/// Checks the claims of a token whose signature is right. Returns the repository's GitHub ID.
-pub fn check_claims(payload: str, issuer: str, now: i64) -> i64 fails { Refused } {
+/// Checks the claims of a token whose signature is right.
+pub fn check_claims(payload: str, issuer: str, now: i64) -> GithubJob fails { Refused } {
     let json = parse(payload)?
     if text(json, "iss")? != issuer { fail Refused { reason: "another issuer" } }
     if text(json, "aud")? != AUDIENCE { fail Refused { reason: "another audience" } }
     if now >= seconds(json, "exp")? + CLOCK_LEEWAY_SECONDS { fail Refused { reason: "expired" } }
     if now < seconds(json, "nbf")? - CLOCK_LEEWAY_SECONDS { fail Refused { reason: "not valid yet" } }
-    if text(json, "event_name")? == "pull_request_target" { fail Refused { reason: "a pull_request_target workflow" } }
-    std.num.parse_i64(text(json, "repository_id")?) catch { _ => fail Refused { reason: "repository_id is not a number" } }
+    let event = text(json, "event_name")?
+    if event == "pull_request_target" { fail Refused { reason: "a pull_request_target workflow" } }
+    let repository_id = std.num.parse_i64(text(json, "repository_id")?) catch { _ => fail Refused { reason: "repository_id is not a number" } }
+    let branch = own_branch(event, text(json, "ref")?, text(json, "head_ref")?)?
+    GithubJob { repository_id, event, branch }
+}
+
+/// The branch `dejavu` names in the same job: see `current_branch` in command/code.blood.
+priv fn own_branch(event: str, ref: str, head_ref: str) -> Option<str> fails { Refused } {
+    if ref.len() == 0 || ref == "refs/heads/" { fail Refused { reason: "an empty ref" } }
+    if head_ref.len() > 0 { return .Some(head_ref.clone()) }
+    if event == "pull_request" { fail Refused { reason: "a pull request with an empty head_ref" } }
+    if ref.starts_with("refs/heads/") { .Some(ref[11..].clone()) } else { .None }
 }
 
 priv fn parse(json: str) -> std.json.Value fails { Refused } {

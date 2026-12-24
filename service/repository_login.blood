@@ -14,18 +14,37 @@ with found as (
 select repository_id::text from found
 """
 
-/// The ID in `repositories`.
-pub fn log_in(mut db: pg.Conn, token: str, github: GithubLogin) -> str
+/// `repository` is the ID in `repositories`. A repository's own token has no `job`, and isn't tied to a branch.
+pub struct Login { repository: str, job: Option<GithubJob> }
+
+/// A valid login that may not do this. The message goes to the caller.
+pub struct Forbidden { message: str }
+
+pub fn Login.check_may_save(login: Login, branch: Option<str>) fails { Forbidden } {
+    if login.job is .Some(job) {
+        if job.branch != branch { fail Forbidden { message: "A GitHub login can save results only under its own branch." } }
+    }
+}
+
+/// GitHub doesn't say in the token which branch was deleted, so its name can't be checked.
+pub fn Login.check_may_mark_deleted(login: Login) fails { Forbidden } {
+    if login.job is .Some(job) {
+        if job.event != "delete" { fail Forbidden { message: "A GitHub login can mark a branch as deleted only from the event `delete`." } }
+    }
+}
+
+pub fn log_in(mut db: pg.Conn, token: str, github: GithubLogin) -> Login
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Stdio, LibCrypto }
     fails { Refused, Unavailable, pg.Error }
 {
     if token.starts_with(TOKEN_PREFIX) {
         let found = db.query(FIND_TOKEN, [pg.Param.text(sha256_hex(token))], 1, .Auto)?.rows
         if found.len() == 0 { fail Refused { reason: "unknown or revoked repository token" } }
-        return cell(found[0][0])
+        return Login { repository: cell(found[0][0]), job: .None }
     }
-    let github_id = check_github_token(github, token)?
+    let job = check_github_token(github, token)?
+    let github_id = job.repository_id
     let found = db.query("select id::text from repositories where github_id = $1::bigint", [pg.Param.text("$github_id")], 2, .Auto)?.rows
     if found.len() == 0 { fail Refused { reason: "repository $github_id is not on the list" } }
-    cell(found[0][0])
+    Login { repository: cell(found[0][0]), job: .Some(job) }
 }

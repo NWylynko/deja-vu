@@ -94,7 +94,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 - **Why:** by default GitHub checks out a trial merge with main. Once main moves, no agent has tested that code, so everything would run again. That applied to 29 of 81 recent runs in clubhouse-cli and 13 of 106 in ADM. The workflow checks out `github.event.pull_request.head.sha` instead.
 - **What it misses:** two changes that work alone but break together. GitHub blocks only text conflicts. Testing the trial merge has the same gap, because main can move again before the merge. The workflow file still comes from the trial merge, so a branch may need to merge main after a workflow change.
-- **What catches it:** CI on main after each merge. If the branch contained main, the code is the same and its passes count. If not, everything runs, without holding up a pull request.
+- **What catches it:** CI on main after each merge, which runs every test and uses no recorded pass (point 6). It holds up no pull request.
 
 ## 4. Failed, flaky, skipped and interrupted tests
 
@@ -136,7 +136,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 - `POST /v1/runs` saves a run and its results.
 - `GET /v1/results` returns the passes and failures for a tree, suite and environment.
-- `DELETE /v1/branches/{name}` marks a branch as deleted.
+- `DELETE /v1/branches/{name}` marks a branch as deleted. From GitHub, only the event `delete` may.
 - `GET /healthz` says whether the service is up.
 
 Every answer says `Cache-Control: no-store`, so that no cache can hand out an old pass after a newer failure.
@@ -151,7 +151,7 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
 
 **Size:** one row per test: 543 for a full ADM run and 1,041 for clubhouse-cli. A full set for every workflow run last week in ADM, clubhouse-cli and task-tracker would be about 700,000 rows, or 65 MB. Postgres found 1,500 results among a million in 7 ms and saved them in 83 ms.
 
-**Cleanup:** a small GitHub workflow reports each deleted branch. Its rows go a day later, so main's run after the merge can still use them. Everything goes after 30 days, in case a deletion was missed. This happens each time a run is saved, so it needs no timer. While nothing is saved, nothing is removed.
+**Cleanup:** a small GitHub workflow reports each deleted branch. Its rows go a day later, so other branches with the same code can still use them. Everything goes after 30 days, in case a deletion was missed. This happens each time a run is saved, so it needs no timer. While nothing is saved, nothing is removed.
 
 **One save at a time per repository.** The service locks the repository's row, so runs saved at once give the same result as one after the other. A save of the largest allowed size, about 97,000 results, takes 5 seconds here.
 
@@ -164,7 +164,10 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
 **Recommendation: `https://dejavu.wylynko.dev`, with no secret stored in GitHub.**
 
 - **GitHub Actions** uses the short-lived signed token GitHub gives each job (OIDC). The service checks its signature, expiry and audience, and that the repository's ID is on our list. Any GitHub repository can get a token for our address, so that list is what keeps others out.
-- **Agents' workspaces** use one token per repository, which can read and write only that repository. Nick uses the same kind from the command line. Tokens are created on the server, never over HTTP, and stored as hashes.
+- **A job saves results only under its own branch,** which the same token names: `head_ref` for a pull request, otherwise the branch in `ref`. For a tag there is none. Any other save gets 403, and the tests' own result still counts.
+- **Only a job started by GitHub's `delete` event marks a branch as deleted.** The token doesn't say which branch was deleted, so the service can't check the name. At worst, a wrong name removes another branch's results a day later, and those tests run again.
+- **What stays open: the tree and the commit come from the request.** For a pull request the token names the trial merge with main, not the branch's own commit, so the two can't simply be compared. A job could therefore still record a pass for code it didn't test, and results count for the same tree on any branch. So each project must make sure itself that main never uses a recorded pass.
+- **Agents' workspaces** use one token per repository, which can read and write only that repository. They aren't tied to a branch, and can mark any branch as deleted. Nick uses the same kind from the command line. Tokens are created on the server, never over HTTP, and stored as hashes.
 - **A stranger** can reach `/healthz`; everything else answers 401. Request sizes and failed logins are limited. Failed logins are counted by the address in a header that the proxy in front sets, so the service must not be reachable without that proxy. They are counted in memory, so there can be only one copy of the service. Flooding the service only makes CI run every test.
 - **Pull requests from forks** normally can't get GitHub's token, so they run everything. Déjà vu must not be used in `pull_request_target` workflows.
 - **A leaked agent token** shows one repository's test names, branches and commits, and could record false results there until revoked. Test output is never stored.
@@ -256,14 +259,14 @@ This is how we adopt Déjà vu in our own projects. The product doesn't enforce 
 1. Run development and CI in the same image, pinned by digest in `.dev-image` (point 3).
 2. Get the full suite passing in an agent's workspace. A test that fails only there would now block good pull requests.
 3. Add the repository and a token for its agents, commit `scripts/dejavu` and a `dejavu.json` with its suites, and call the script inside the project's own test command. Change the language version in `dejavu.json` together with the one CI installs.
-4. Make pull request CI check out the branch's own commit, and run the same tests on main after each merge. clubhouse-cli runs no Go tests on main today.
+4. Make pull request CI check out the branch's own commit, and run the same tests on main after each merge, without using recorded passes. clubhouse-cli runs no Go tests on main today.
 5. Stop requiring pull requests to be up to date with main.
 6. Release in batches, at most every 6 hours, unless production is broken for users.
 7. Turn on automatic branch deletion, and add the workflow that reports deleted branches.
 
 ## Releases
 
-**Decided: each batch gets one full test run, with nothing skipped, on the exact commit going live.** Main trusts agents' passes between releases, and merges never wait. The full run catches a test skipped by mistake, or one that passes only in a workspace. A batch goes live later by about 7 minutes for clubhouse-cli and 48 for ADM. If the run fails, the batch waits for a fix.
+**Decided: each batch gets one full test run, with nothing skipped, on the exact commit going live.** Merges never wait for main. The full run catches a test skipped by mistake, or one that passes only in a workspace. A batch goes live later by about 7 minutes for clubhouse-cli and 48 for ADM. If the run fails, the batch waits for a fix.
 
 **Suggestion, not decided:** when users are affected, release an urgent fix at once and do the full run alongside.
 
