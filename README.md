@@ -23,6 +23,18 @@ You need `dejavu.json` and a copy of `scripts/dejavu` in your repository, and yo
 - **Never use it in a `pull_request_target` workflow.** That runs with your repository's login, also for a stranger's code. The action warns and does nothing there, and the service refuses the login.
 - It needs a Linux x64 runner with glibc 2.36 or newer, such as `ubuntu-24.04`. Elsewhere, every test runs.
 
+## Vitest
+
+Vitest 4 and 5 need no change to your config. In `dejavu.json`, the suite's command is `["vitest", "run"]`, and the package script calls the safety net:
+
+```json
+{ "scripts": { "test": "scripts/dejavu run --suite unit -- vitest run" } }
+```
+
+- A file whose tests have all passed isn't loaded. In other files, only the tests that passed are skipped.
+- Vitest's default reporter is used, not the ones in your config.
+- If tests in a file need the ones before them, set `"one_result": true` for the suite.
+
 ## Running the service
 
 The image is `ghcr.io/nwylynko/deja-vu-service`. It serves plain HTTP on port 8080, so put a proxy with HTTPS in front of it. It makes its own tables in an empty Postgres database.

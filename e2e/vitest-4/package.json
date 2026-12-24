@@ -1,0 +1,9 @@
+{
+  "name": "vitest-4",
+  "description": "Vitest 4, next to the newest one. npm can't have both in one package.",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "vitest": "4.1.12"
+  }
+}
