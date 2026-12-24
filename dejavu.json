@@ -1,5 +1,6 @@
 {
   "suites": {
+    "e2e": { "command": ["node", "--test", "--test-timeout=90000"], "language": "node@24.18.0", "folder": "e2e" },
     "sample": { "command": ["go", "test", "-count=1", "./..."], "language": "go@1.27.5", "folder": "e2e/sample-shop" }
   }
 }

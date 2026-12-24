@@ -1,0 +1,25 @@
+#!/bin/sh
+# `npm test`: every end-to-end test, or only the files given. Through the released `dejavu`, if it is
+# installed, which leaves out what has passed on this commit. AGENTS.md, "Déjà vu on its own tests".
+#
+# `dejavu` compares only what is committed. So what Git ignores and the tests use is made again from the
+# commit first: a pass on old packages or an old build would count for new code. Blood itself checks
+# .blood/ against package.lock.
+set -eu
+cd "$(dirname "$0")"
+
+for name in DEJAVU_SERVICE_IMAGE DEJAVU_SERVICE_NETWORK; do
+  if printenv "$name" >/dev/null; then
+    echo "run-tests: with $name the tests would be about something else. Run \`node --test contract.test.js\` for that." >&2
+    exit 64
+  fi
+done
+
+# Only the last command may log in to Déjà vu.
+without_login() { env -u DEJAVU_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$@"; }
+
+# npm leaves the folders inside vitest-4/ and playwright-1.65/ in place, with whatever else is in them.
+rm -rf node_modules ./*/node_modules
+without_login npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+without_login ../scripts/build
+exec ./released-dejavu run --suite e2e -- node --test --test-timeout=90000 "$@"

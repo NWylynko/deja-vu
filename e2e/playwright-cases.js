@@ -1,12 +1,13 @@
 // `dejavu run` around `playwright test`: what counts as a pass, and what is left out. The newest and the oldest version
-// it knows each have a file that calls this, so that they can run side by side. Only the test that says so starts the
+// it knows each have a file that makes these tests, so that they can run side by side. The call to `test` has to be in
+// that file: `dejavu` never records a test that comes from another one. Only the test that says so starts the
 // machine's Chromium; the others need no page.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after } from "node:test";
 import { outcomes, startWorld, until } from "./project.js";
 
 const language = `node@${process.versions.node}`;
@@ -26,7 +27,8 @@ const chromium = `launchOptions: { executablePath: "/usr/bin/chromium" }`;
 const world = await startWorld();
 after(() => world.stop());
 
-export function testPlaywright(version, folder) {
+/** Every test, as its name and its body. */
+export function playwrightCases(version, folder) {
   const installed = realpathSync(join(import.meta.dirname, folder, "@playwright/test"));
   const tool = mkdtempSync(join(world.folder, "tool-"));
   symlinkSync(join(world.realTool, "dejavu"), join(tool, "dejavu"));
@@ -47,7 +49,8 @@ export function testPlaywright(version, folder) {
     writeFileSync(OUTSIDE, "");
     return { env: { ...env, OUTSIDE }, repository, clear: () => rmSync(OUTSIDE) };
   };
-  const playwright = (what, body) => test(`${version}: ${what}`, body);
+  const cases = [];
+  const playwright = (what, body) => cases.push([`${version}: ${what}`, body]);
 
   playwright("passes are saved by project, file and full title, and the next run runs nothing", async () => {
     const at = project({
@@ -354,4 +357,5 @@ test("looks right", async ({ page }) => { mark("looks right"); await page.goto("
     for (const options of [[], ["--no-skip"]]) assert.equal((await run(at, { env, options })).status, 0);
     assert.deepEqual(readdirSync(env.TMPDIR).filter((name) => name.startsWith("tmp.")), []);
   });
+  return cases;
 }

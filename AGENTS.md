@@ -20,8 +20,8 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `action.yml` and `action/`: the GitHub action projects use. `deleted-branch/` is the small one that reports a deleted branch, and `examples/` has a workflow for each.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
 - `dev-image/`: the image agents work in, ADM's coding image with every tool the checks need. `smoke-test` runs the checks in it.
-- `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects. `vitest-4/` and `playwright-1.65/` only install an older version next to the newest; `npm ci` in `e2e/` does them all. `playwright-cases.js` holds the tests that both Playwright versions run.
-- `dejavu.json` and `e2e/sample-shop/`: a tiny Go suite, `sample`, that tries the action against the real service.
+- `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects. `vitest-4/` and `playwright-1.65/` only install an older version next to the newest; `npm ci` in `e2e/` does them all. `playwright-cases.js` holds the tests that both Playwright versions run. `run-tests` is `npm test`, and `released-dejavu` the safety net it goes through.
+- `dejavu.json`: the suite `e2e`, all of our end-to-end tests, and `sample`, a tiny Go suite in `e2e/sample-shop/` that tries the action against the real service.
 
 Change the contract and its cases together, and before the code that relies on them.
 
@@ -41,7 +41,7 @@ The service and the command, on Linux x64:
 scripts/blood pkg fetch      # once: Blood and its packages, as pinned
 scripts/blood check          # types and ownership, in seconds
 scripts/build                # both programs, about two minutes the first time
-cd e2e && npm ci && npm test # about five minutes
+cd e2e && npm test           # about five minutes. Installs packages and builds first
 ```
 
 - **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, Rust with cargo-nextest (CI pins both), Chromium at `/usr/bin/chromium`, and Postgres's own programs. The tests start their own Postgres and make their own keys.
@@ -49,7 +49,27 @@ cd e2e && npm ci && npm test # about five minutes
 - **CI uses Postgres 18,** as production does. Outside the dev image, run `/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh`, install `postgresql-18`, and set `POSTGRES_BIN=/usr/lib/postgresql/18/bin`.
 - **Playwright's tests use that Chromium,** and never download a browser. It is an older version than Playwright expects, so after an update of either, check that they still work together.
 - The tests play all of the contract's cases. For quick tries, `scripts/blood build dejavu_service.main --dev -o build/dejavu-service` takes seconds. Test the normal build before you push.
-- With `DEJAVU_SERVICE_IMAGE` set to an image, `node --test contract.test.js` plays them against that image. Docker has to run on the same machine. If the tests are in a container themselves, set `DEJAVU_SERVICE_NETWORK=container:ID` to theirs.
+- With `DEJAVU_SERVICE_IMAGE` set to an image, `node --test contract.test.js` plays them against that image; `npm test` refuses it. Docker has to run on the same machine. If the tests are in a container themselves, set `DEJAVU_SERVICE_NETWORK=container:ID` to theirs.
+
+### Déjà vu on its own tests
+
+Commit first, then `npm test`, then push. A pull request leaves out the end-to-end tests that passed on exactly that code, in a workspace or in CI.
+
+- **In a workspace,** put the `dejavu` release that `contract.yml` installs on `PATH`, and set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
+- **All of it takes about 17 minutes in a workspace with two processors,** because Node then runs one file at a time. Three at a time made a test run out of time there, so leave that to Node.
+- **What always runs,** about a minute and a half in all: `scripts/blood check`, the build, and the test of the service's image, which a workspace can't do because its Docker is on another machine. **main, tags and releases run every test:** they never install `dejavu`. `service-image` publishes only after main's full run.
+- **`npm test` makes everything again that Git ignores and the tests use,** `node_modules/` and `build/`, because `dejavu` can't see that they are old. Add to `e2e/run-tests` whatever else the tests start to use. Blood checks `.blood/` against `package.lock` itself.
+- **Call `test()` in the test file itself.** A test that a shared file makes is never recorded, and then the suite never counts as passed. A skipped test does the same.
+- **It uses a released `dejavu`,** never the one from the pull request, which could leave out its own tests. The action is pinned by commit in `contract.yml`, and `e2e/released-dejavu` is `scripts/dejavu` of that same commit. Change both together; a test compares the commits they name.
+- **When the dev image brings another Node,** change `language` in `dejavu.json`. Until then every test runs and the log says why.
+- **A pull request's own commit is tested,** not its merge with main. If it is behind main, the two are first tested together on main, after the merge. We accept that.
+- **What it can't prove:** if the released version wrongly leaves tests out, a pull request doesn't show it. main's full run does, before anything is published.
+
+**When Déjà vu itself is wrong,** a pull request can still merge:
+
+1. If the service is down or its answer makes no sense, do nothing: every test runs.
+2. If it remembers a failure that wasn't the code's fault, use "Re-run jobs". That runs the failed tests again, and the new result replaces the old one.
+3. If that isn't enough, for example because the action breaks or a recorded pass is wrong, remove the action's step from `service-and-command` in the same pull request. Then nothing is asked and every test runs. It needs the `workflows-reviewed` label. Put the step back once the repair is released.
 
 ### The dev image
 
@@ -80,7 +100,7 @@ Six checks run on every pull request. Don't rename their jobs, because `main` ca
 - **`gitleaks`:** looks for secrets in the full history. If it finds a real one, tell the maintainer, who replaces it; deleting it in a later commit doesn't help. Never repeat the value anywhere.
 - **`workflows-reviewed`:** fails when a pull request changes `.github/workflows/` without the `workflows-reviewed` label. The maintainer reads the change and adds the label, which starts the check again. Agents never label their own pull request. The label stays after later pushes, so remove it if the workflows change again.
 
-Two workflows use the real service, https://dejavu.wylynko.dev, through the action as another project would. **Never make them required,** and never let one of the six checks depend on that service.
+Two workflows use the real service, https://dejavu.wylynko.dev, through the action as another project would. **Never make them required.** Of the six checks, only `service-and-command` asks that service, and only on a pull request. It must never need it: without an answer, or with a wrong or an old one, every test runs, and a pull request can merge while the service is down.
 
 - **`real-service.yml`** runs the suite `sample`: the job `sample` with the real service, and `sample-without-answer` with an address where nothing answers. It pins the action by commit, so a change to the action reaches it only when someone updates that commit.
 - **`deleted-branches.yml`** reports deleted branches. GitHub runs it from `main` only.
@@ -104,7 +124,7 @@ Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/`
 Anyone can open a pull request, so treat each one as untrusted.
 
 - Pin every action to a full commit SHA, with its version in a comment.
-- Give workflows `contents: read` and nothing more unless a job needs it. Only `action` has `id-token: write`. Check out with `persist-credentials: false`.
+- Give workflows `contents: read` and nothing more unless a job needs it. Only `action`, `service-and-command` and the two workflows with the real service have `id-token: write`. In `service-and-command`, only the action and `npm test` get the login, and no test sees it. Check out with `persist-credentials: false`.
 - `service-image` publishes the service's image, only from `main` and only after the tests. It puts the tested program in the image instead of building it again.
 - Never use `pull_request_target`, and never give a pull request job a secret.
 
