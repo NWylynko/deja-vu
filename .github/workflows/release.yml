@@ -3,7 +3,6 @@ name: release
 # Publishes the `dejavu` command when a maintainer pushes a tag such as v0.1.0 on main.
 # See "CI rules" in AGENTS.md. Pull requests never start this.
 on:
-  pull_request: # Only for a trial. The next commit takes it out.
   push:
     tags: ["v*"]
 
@@ -32,12 +31,10 @@ jobs:
           chown -R node:node . /workspace /var/lib/adm-node-cache /var/lib/adm-scratch
         shell: bash -e {0}
       - name: The tag is on main
-        if: github.event_name == 'push'
         run: git merge-base --is-ancestor HEAD origin/main
       - run: scripts/blood check
       - run: scripts/build
       - name: The tag is the command's own version
-        if: github.event_name == 'push'
         run: test "v$(build/dejavu version)" = "$GITHUB_REF_NAME"
       - name: It needs no newer glibc than 2.36
         run: |
@@ -61,7 +58,6 @@ jobs:
   # Only this job may write, and it runs nothing from the repository.
   publish:
     needs: build
-    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
