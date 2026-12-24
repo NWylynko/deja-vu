@@ -77,7 +77,7 @@ jobs:
         with: { suites: unit }
       - name: Without a service, every test runs and decides
         run: |
-          test "$(dejavu version)" = 0.2.0
+          test "$(dejavu version)" = 0.3.0
           ./expect 0 "TestAdd TestPay"
           SHOP_BROKEN=1 ./expect 1 "TestAdd TestPay"
 
