@@ -330,8 +330,7 @@ test("when Postgres stops answering, callers get 503 in time, and it recovers", 
   const repository = running.addRepository();
   const token = running.createToken(repository);
   assert.equal((await lookUp(token)).status, 200);
-  const frozen = running.postgresProcesses();
-  for (const pid of frozen) process.kill(pid, "SIGSTOP");
+  const wakePostgres = running.freezePostgres();
   try {
     const started = Date.now();
     const answers = await Promise.all([
@@ -341,7 +340,7 @@ test("when Postgres stops answering, callers get 503 in time, and it recovers", 
     for (const { status } of answers) assert.equal(status, 503);
     assert.ok(Date.now() - started < 40_000, `it took ${Date.now() - started} ms`);
   } finally {
-    for (const pid of frozen) process.kill(pid, "SIGCONT");
+    wakePostgres();
   }
   assert.equal((await lookUp(token)).status, 200);
 });

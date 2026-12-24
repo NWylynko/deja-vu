@@ -72,10 +72,17 @@ export async function startService({ issuer: issuerOptions, settings: moreSettin
   const running = {
     url, issuer, database, log, folder, bin, password, databaseUrl, startPostgres, stopPostgres, startProgram, program, env,
 
-    /** Every Postgres process, so that a test can freeze them. */
-    postgresProcesses() {
-      const main = readFileSync(join(folder, "data/postmaster.pid"), "utf8").split("\n")[0];
-      return [main, ...readFileSync(`/proc/${main}/task/${main}/children`, "utf8").trim().split(" ")].map(Number);
+    /**
+     * Freezes every Postgres process, and returns what wakes them again. The main one is frozen first and
+     * woken last: only it starts others and clears away those that end, so none can be missing in between.
+     */
+    freezePostgres() {
+      const main = Number(readFileSync(join(folder, "data/postmaster.pid"), "utf8").split("\n")[0]);
+      process.kill(main, "SIGSTOP");
+      while (!/\) T /.test(readFileSync(`/proc/${main}/stat`, "utf8"))); // The signal takes a moment to arrive.
+      const others = readFileSync(`/proc/${main}/task/${main}/children`, "utf8").trim().split(" ").map(Number);
+      for (const pid of others) process.kill(pid, "SIGSTOP");
+      return () => { for (const pid of [...others, main]) process.kill(pid, "SIGCONT"); };
     },
 
     /** Runs one of the program's own commands, as its operator does. */
