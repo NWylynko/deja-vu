@@ -28,6 +28,8 @@ export async function startWorld() {
   const realTool = join(folder, "bin");
   mkdirSync(realTool);
   symlinkSync(join(root, "build/dejavu"), join(realTool, "dejavu"));
+  // Node keeps what it compiled here, so that Playwright and Vitest don't start from nothing in every run.
+  const compiled = { NODE_COMPILE_CACHE: join(folder, "compiled") };
   const service = await startService();
   const saved = [];
   const answers = {}; // A test can put its own `save` here.
@@ -76,7 +78,7 @@ export async function startWorld() {
     async run(at, { tool = realTool, env = {}, suite = "unit", options = [], command = goTestAll, detached = false, args = ["run", "--suite", suite, ...options, "--", ...command], program = join(root, "scripts/dejavu"), folder: inside = "", during } = {}) {
       rmSync(at.marks, { force: true });
       const path = [tool, ...process.env.PATH.split(":").filter((part) => !existsSync(join(part, "dejavu")))].filter(Boolean).join(":");
-      const child = spawn(program, args, { cwd: join(at.path, inside), detached, env: { ...surroundings, PATH: path, MARKS: at.marks, ...env } });
+      const child = spawn(program, args, { cwd: join(at.path, inside), detached, env: { ...surroundings, ...compiled, PATH: path, MARKS: at.marks, ...env } });
       let output = "", stdout = "";
       child.stdout.on("data", (text) => { output += text; stdout += text; });
       child.stderr.on("data", (text) => (output += text));
