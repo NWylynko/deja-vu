@@ -1,0 +1,9 @@
+{
+  "name": "playwright-1.64",
+  "description": "The newest Playwright that is too old for dejavu. It loads our reporter.",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@playwright/test": "1.64.1"
+  }
+}

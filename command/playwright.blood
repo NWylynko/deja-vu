@@ -92,13 +92,13 @@ priv fn is_plain(filter: str) -> bool {
 }
 
 pub fn PlaywrightTest.plan(playwright: PlaywrightTest, passed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
-    let version = output_of(["playwright", "--version"])?.trim().replace("Version ", "")
-    if !is_known_playwright(version) { fail Doubt { reason: "dejavu doesn't know Playwright $version, only 1.65 and newer 1.x" } }
     let folder = new_folder()?
     write_in_folder(folder, "reporter.mjs", PLAYWRIGHT_REPORTER)?
     let quoted: Vec<str> = []
     for name in passed { quoted.push(json_text(name)) }
     write_in_folder(folder, "passed.json", "[${std.text.join(quoted, ",")}]")?
+    // The reporter also refuses versions we don't know. Those before 1.63 stop at `--add-reporter`, before
+    // anything runs. Asking for the version here would start Playwright once more.
     // Without `--forbid-only`, a forgotten `test.only` would leave tests out without a word. With
     // everything left out, Playwright would complain that there are no tests.
     let argv: Vec<str> = ["playwright", "test", "--add-reporter=$folder/reporter.mjs", "--forbid-only", "--pass-with-no-tests"]
@@ -107,12 +107,4 @@ pub fn PlaywrightTest.plan(playwright: PlaywrightTest, passed: Vec<str>) -> Plan
     argv.append_cloned(playwright.filters)
     // Only the reporter knows which tests can be left out: not half a serial group, for example.
     Plan { commands: [argv], left_out: [], folder }
-}
-
-/// Before 1.65, a reporter can't see which tests are a serial group.
-priv fn is_known_playwright(version: str) -> bool {
-    let parts = version.split(".")
-    if parts.len() != 3 || parts[0] != "1" { return false }
-    let minor = std.num.parse_i64(parts[1]) catch { _ => 0 }
-    minor >= 65
 }
