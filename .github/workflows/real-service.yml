@@ -1,0 +1,46 @@
+name: real-service
+
+# Uses the action as another project would: pinned by commit, against https://dejavu.wylynko.dev.
+# No other check depends on that service, so don't make these jobs required.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  # Follows examples/tests.yml. In the second job nothing answers at the service's address, so every test
+  # runs and decides. 192.0.2.1 is reserved for documentation, so nothing is ever there.
+  sample:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: sample, service: "https://dejavu.wylynko.dev" }
+          - { name: sample-without-answer, service: "https://192.0.2.1" }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEJAVU_URL: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: NWylynko/deja-vu@fac8352445dcb3257d9363d971716fc9e19c8f6d # main on 2026-12-24
+        id: dejavu
+        with:
+          suites: sample
+      - if: steps.dejavu.outputs.answer != 'passed'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+      - if: steps.dejavu.outputs.answer != 'passed'
+        run: ../../scripts/dejavu run --suite sample -- go test -count=1 ./...
+        working-directory: e2e/sample-shop
