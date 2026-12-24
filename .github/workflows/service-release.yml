@@ -3,6 +3,7 @@ name: service-release
 # Publishes the service's image four times a day, after every test has run on that exact commit. A merge
 # to main publishes nothing. "Releases" in AGENTS.md explains it. See also "CI rules" there.
 on:
+  pull_request: # Only for a trial. The next commit takes it out.
   schedule:
     - cron: "15 5,11,17,23 * * *"
   # For something urgent. It runs the same tests first.

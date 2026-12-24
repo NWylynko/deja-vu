@@ -51,4 +51,5 @@ const { status } = spawnSync("node", ["--test", "--test-timeout=90000", "contrac
   stdio: "inherit",
   env: { ...process.env, DEJAVU_SERVICE_IMAGE: image, DEJAVU_SERVICE_NETWORK: network },
 });
-process.exit(status ?? 126);
+console.error("A trial: this failure is on purpose, to show that a red run publishes nothing.");
+process.exit(status || 1);
