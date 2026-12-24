@@ -3,7 +3,7 @@
 // that file: `dejavu` never records a test that comes from another one. Only the test that says so starts the
 // machine's Chromium; the others need no page.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -27,12 +27,13 @@ const chromium = `launchOptions: { executablePath: "/usr/bin/chromium" }`;
 const world = await startWorld();
 after(() => world.stop());
 
-/** Every test, as its name and its body. */
-export function playwrightCases(version, folder) {
+/** The sample projects and their runs, with the Playwright installed in this folder. */
+function withPlaywright(folder) {
   const installed = realpathSync(join(import.meta.dirname, folder, "@playwright/test"));
   const tool = mkdtempSync(join(world.folder, "tool-"));
   symlinkSync(join(world.realTool, "dejavu"), join(tool, "dejavu"));
-  symlinkSync(join(installed, "cli.js"), join(tool, "playwright"));
+  const starts = join(tool, "starts");
+  writeFileSync(join(tool, "playwright"), `#!/bin/sh\necho "$*" >> "${starts}"\nexec "${join(installed, "cli.js")}" "$@"\n`, { mode: 0o755 });
   const project = (files, suite = { command, language }) => {
     const all = Object.fromEntries(Object.entries({ ...config(), ...files }).map(([name, text]) => [name, /\.(spec|setup)\.js$/.test(name) ? head + text : text]));
     const at = world.project({ "package.json": `{"type":"module"}`, ".gitignore": "node_modules\ntest-results\nignored\ncore*\n", ...all }, { unit: suite });
@@ -40,7 +41,18 @@ export function playwrightCases(version, folder) {
     symlinkSync(installed, join(at.path, "node_modules/@playwright/test"));
     return at;
   };
-  const run = (at, more = {}) => world.run(at, { tool, command, ...more });
+  /** `starts` holds the arguments of each start of Playwright. */
+  const run = async (at, more = {}) => {
+    rmSync(starts, { force: true });
+    const ended = await world.run(at, { tool, command, ...more });
+    return { ...ended, starts: existsSync(starts) ? readFileSync(starts, "utf8").trim().split("\n") : [] };
+  };
+  return { installed, tool, project, run };
+}
+
+/** Every test, as its name and its body. */
+export function playwrightCases(version, folder) {
+  const { installed, tool, project, run } = withPlaywright(folder);
   const last = () => [outcomes(world.saved.at(-1)), world.saved.at(-1).completion];
   /** A login, and OUTSIDE in place until `clear`. */
   const jam = async (at) => {
@@ -62,6 +74,7 @@ export function playwrightCases(version, folder) {
     const { env } = await world.login();
     const first = await run(at, { env });
     assert.deepEqual([first.status, first.ran], [0, ["adds", "many 2", "many 3", "one", "opens > closes", "opens > closes", "own reporter"]], first.output);
+    assert.equal(first.starts.length, 1, first.starts.join("\n"));
     assert.deepEqual([...last(), world.saved.at(-1).environment.language], [{
       "[desktop] cart.spec.js › adds": "passed", "[desktop] cart.spec.js › removing › one": "passed", "[desktop] cart.spec.js › removing › 2 at once": "passed", "[desktop] cart.spec.js › removing › 3 at once": "passed",
       "[desktop] lib/[till] {a,b}.spec.js › opens > closes": "passed", "[mobile] lib/[till] {a,b}.spec.js › opens > closes": "passed",
@@ -358,4 +371,31 @@ test("looks right", async ({ page }) => { mark("looks right"); await page.goto("
     assert.deepEqual(readdirSync(env.TMPDIR).filter((name) => name.startsWith("tmp.")), []);
   });
   return cases;
+}
+
+/** The same for a version that is too old. `why` is what `dejavu` says about it. */
+export function tooOldPlaywrightCases(version, folder, why) {
+  const { project, run } = withPlaywright(folder);
+  return [[`${version}: it is too old, so the plain command runs everything once and nothing is recorded`, async () => {
+    const at = project({
+      ...config(`globalSetup: "./setup.js"`),
+      "setup.js": marking("setup"),
+      "cart.spec.js": fine("adds", "removes") + jammed("pays"),
+    });
+    const { env, repository } = await world.login();
+    const environment = { os: "linux", arch: process.arch, language };
+    await world.record(at, repository, { "[] cart.spec.js › adds": "passed" }, { environment });
+    const saved = world.saved.length;
+    const OUTSIDE = `${at.path}.outside`;
+    for (const status of [0, 1]) {
+      if (status === 1) writeFileSync(OUTSIDE, "");
+      const plain = await run(at, { env: { ...env, OUTSIDE } });
+      assert.deepEqual([plain.status, plain.ran], [status, ["adds", "pays", "removes", "setup"]], plain.output);
+      assert.match(plain.output, why);
+      assert.match(plain.output, /Every test runs, and nothing is recorded/);
+      assert.equal(plain.starts.at(-1), "test");
+      assert.equal(world.saved.length, saved, plain.output);
+      assert.equal((await world.check(at, { env })).stdout, "run\n");
+    }
+  }]];
 }

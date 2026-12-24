@@ -1,0 +1,9 @@
+{
+  "name": "playwright-1.62",
+  "description": "The newest Playwright that refuses --add-reporter.",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@playwright/test": "1.62.1"
+  }
+}

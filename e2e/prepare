@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 unset DEJAVU_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
-# npm leaves the folders inside vitest-4/ and playwright-1.65/ in place, with whatever else is in them.
+# npm leaves the folders inside vitest-4/ and playwright-*/ in place, with whatever else is in them.
 rm -rf node_modules ./*/node_modules
 npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
 ../scripts/build

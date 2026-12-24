@@ -8,7 +8,8 @@
 ///   no pass, neither do the tests that need them.
 /// - If the process of a test died, or the test ran out of time, it never finished: the machine can be to
 ///   blame. So it gets no result, and neither do the tests that passed in that process.
-/// - `onConfigure` comes before any server or test starts, so what we don't know ends the run there.
+/// - `onConfigure` comes before any server or test starts, so what we don't know ends the run there, also
+///   a version that is too old. A Playwright that never calls it gets nothing recorded.
 /// - Playwright blames an error in `afterAll`, or a promise that an earlier test left behind, on the
 ///   test that is running. So no pass from the file that caused it is recorded.
 namespace dejavu
@@ -80,6 +81,9 @@ export default class {
     process.exit(1);
   }
   unknown(config) {
+    // Before 1.65, a reporter can't see which tests are a serial group.
+    const [, minor] = /^1\.(\d+)\.[^.]+$/.exec(config.version) ?? [];
+    if (!(minor >= 65)) return `dejavu doesn't know Playwright ${config.version}, only 1.65 and newer 1.x`;
     // The public config leaves out a list of servers.
     const internal = Object.getOwnPropertySymbols(config).map((key) => config[key]).find((one) => Array.isArray(one?.webServers));
     if (!internal) return `dejavu can't see which servers Playwright ${config.version} starts`;
@@ -134,6 +138,10 @@ export default class {
   onError() { this.errors++; }
 
   onEnd({ status }) {
+    if (!this.config) {
+      this.say({ doubt: "this Playwright didn't show its config" });
+      return this.write();
+    }
     const tests = this.suite.allTests();
     const ran = tests.filter((test) => test.results.some((result) => result.status !== "skipped"));
     this.say({ left_out: this.leftOut.length, ran: ran.length });

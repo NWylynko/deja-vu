@@ -127,7 +127,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **Playwright blames a test for what another one did:** an error in `afterAll`, or a promise that an earlier test left behind. The failure is recorded, but no pass from the file that caused it.
 - **An error outside Playwright's tests,** such as in `globalTeardown`, can come from any of them, so no pass of that run is recorded.
 - **`test.only` in Playwright:** the plain command runs, because the other tests would be missing without a word.
-- **What we don't know in Playwright,** the plain command runs: versions before 1.65 or from 2, shards, and flags such as `--grep`. With its coverage reporter, nothing is left out.
+- **What we don't know in Playwright,** the plain command runs: versions before 1.65 or from 2, shards, and flags such as `--grep`. Our reporter checks the version before any server or test starts, and Playwright before 1.63 already refuses the flag that adds it. With its coverage reporter, nothing is left out.
 - **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both. In Playwright, a test with a skipped step isn't recorded either, nor one that fails as expected (`test.fail`), because it can fail for another reason. The same goes for `test.fails` in Vitest, which even counts a time limit as the expected failure.
 
 ## 5. HTTP API and tables
