@@ -3,7 +3,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { outcomes, startWorld } from "./project.js";
 import { root } from "./service.js";
@@ -29,16 +29,16 @@ test("CI and agents run our own tests through the same released dejavu, and only
 
   const { suites } = JSON.parse(read("dejavu.json"));
   for (const [suite, folder, line, file] of [
-    ["contract", "contract", "\nexec ../e2e/released-dejavu run --suite contract -- node check.js\n", "contract/run-check"],
-    ["e2e", "e2e", `\nexec ./released-dejavu run --suite e2e -- ${command} "$@"\n`, "e2e/run-tests"],
-    ["service-image", "e2e", `"./released-dejavu run --suite service-image -- node service-image.js"`, "e2e/package.json"],
+    ["contract", "contract", "\nexec ../e2e/run-suite contract -- node check.js\n", "contract/run-check"],
+    ["e2e", "e2e", `\nexec ./run-suite e2e -- ${command} "$@"\n`, "e2e/run-tests"],
+    ["service-image", "e2e", `"./run-suite service-image -- node service-image.js"`, "e2e/package.json"],
   ]) {
     assert.equal(suites[suite].folder, folder);
     assert.ok(line.includes(` -- ${suites[suite].command.join(" ")}`), `${suite} runs its own command`);
     assert.ok(read(file).includes(line), file);
   }
   assert.deepEqual(all(workflow, /^ *suites: (.*)$/gm), ["contract", "e2e,service-image"]);
-  assert.equal(all(workflow, /^ *(if: github\.event_name == 'pull_request')$/gm).length, 2, "main never asks, so it runs every test");
+  assert.equal(all(workflow, /^ *(if: github\.event_name == 'pull_request')$/gm).length, 2, "main never asks whether a test already failed");
 
   // The aliases stand for the text that their anchor names.
   const anchors = Object.fromEntries([...workflow.matchAll(/^ *shell: &([\w-]+) (.*)$/gm)].map(([, name, text]) => [name, text]));
@@ -51,6 +51,15 @@ test("CI and agents run our own tests through the same released dejavu, and only
   assert.equal(all(workflow, /(permissions: \*with-login)/g).length, 1);
   assert.equal(all(workflow, /^ *(defaults: [&*]without-login)$/gm).length, 2, "every other step loses it");
 });
+
+const contractProject = {
+  "contract/run-check": read("contract/run-check"),
+  "contract/package.json": JSON.stringify({ private: true, type: "module", scripts: JSON.parse(read("contract/package.json")).scripts, dependencies: { older: "file:older" } }),
+  "contract/older/package.json": JSON.stringify({ name: "older", version: "0.0.0" }),
+  "contract/check.js": `import { appendFileSync, existsSync } from "node:fs";
+appendFileSync(process.env.MARKS, "checked, " + (existsSync("node_modules/left-over") ? "old" : "new") + " packages\\n");
+`,
+};
 
 /** A small project laid out like this repository, with the real run-tests and safety net. */
 function ownProject(more = {}) {
@@ -65,6 +74,7 @@ function ownProject(more = {}) {
     "e2e/run-tests": read("e2e/run-tests"),
     "e2e/prepare": read("e2e/prepare"),
     "e2e/service-image.js": read("e2e/service-image.js"),
+    "e2e/run-suite": read("e2e/run-suite"),
     "e2e/released-dejavu": read("e2e/released-dejavu"),
     "e2e/package.json": JSON.stringify({ private: true, type: "module", scripts: JSON.parse(read("e2e/package.json")).scripts, dependencies: { older: "file:older" } }),
     "e2e/older/package.json": JSON.stringify({ name: "older", version: "0.0.0", private: true, dependencies: { prices: "file:../prices-2.0.0.tgz" } }),
@@ -82,11 +92,14 @@ test("sells", () => appendFileSync(process.env.MARKS, "packages " + prices + ", 
     "service-image": { command: ["node", "service-image.js"], language, folder: "e2e" },
     contract: { command: ["node", "check.js"], language, folder: "contract" },
   });
-  execFileSync("chmod", ["+x", "scripts/build", "e2e/run-tests", "e2e/prepare", "e2e/released-dejavu"], { cwd: at.path });
-  execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: join(at.path, "e2e"), stdio: "ignore" });
+  const scripts = ["scripts/build", "e2e/run-tests", "e2e/prepare", "e2e/run-suite", "e2e/released-dejavu", "contract/run-check"];
+  execFileSync("chmod", ["+x", ...scripts.filter((path) => existsSync(join(at.path, path)))], { cwd: at.path });
+  for (const folder of ["e2e", "contract"].filter((name) => existsSync(join(at.path, name)))) {
+    execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: join(at.path, folder), stdio: "ignore" });
+  }
   at.git("add", ".");
   at.git("commit", "-qm", "lockfile");
-  return at;
+  return { ...at, tree: at.git("rev-parse", "HEAD^{tree}"), commit: at.git("rev-parse", "HEAD") };
 }
 const npmTest = (at, more) => world.run(at, { program: "npm", args: ["test"], folder: "e2e", ...more });
 
@@ -153,6 +166,65 @@ function withDocker() {
   return tool;
 }
 
+/** Each `npm` command that a workflow tests with, for each event but a pull request that starts it. */
+function fullRuns() {
+  const runs = new Map();
+  for (const name of ["contract", "release", "service-release"]) {
+    const [, triggers, jobs] = read(`.github/workflows/${name}.yml`).match(/^on:\n(.*?)^(?=\S)(.*)/ms);
+    const events = all(triggers, /^  (\w+):/gm).filter((event) => event !== "pull_request");
+    const steps = jobs.split(/^      - /m).filter((step) => /^ *run: .*\bnpm /m.test(step));
+    assert.doesNotMatch(jobs, /^ *run:.*dejavu["' ]+(run|check)\b/m, `${name}.yml runs its tests only through npm`);
+    assert.ok(events.length > 0 && steps.length > 0, `${name}.yml runs tests, and not only for a pull request`);
+    for (const event of events) {
+      for (const step of steps) {
+        const args = step.match(/\bnpm (.+)$/m)[1].split(" ");
+        const folder = step.match(/^ *working-directory: (.+)$/m)[1];
+        runs.set(`${event}: npm ${args.join(" ")}`, { event, args, folder });
+      }
+    }
+  }
+  return runs;
+}
+const onGitHub = (event) => ({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "1" });
+
+// The worst case: `dejavu` is installed, has a login and knows every result. Only a pull request may use it.
+for (const outcome of ["passed", "failed"]) {
+  test(`main and both releases run every test, also when dejavu knows that each has ${outcome}`, async () => {
+    const at = ownProject({ ...contractProject, "e2e/contract.test.js": imageTests });
+    const { repository, env } = await world.login();
+    const language = `node@${process.versions.node}`;
+    for (const [suite, ...names] of [
+      ["contract", '["node","check.js"]'],
+      ["e2e", "shop.test.js:5:1 sells", "contract.test.js:3:1 plays"],
+      ["service-image", '["node","service-image.js"]'],
+    ]) await world.record(at, repository, {}, {
+      suite, completion: "complete", environment: { os: "linux", arch: process.arch, language },
+      results: names.map((name) => ({ name, outcome, milliseconds: 1 })),
+    });
+    const run = ({ event, args, folder }) => world.run(at, {
+      program: "npm", args, folder, tool: withDocker(), env: { ...env, ...onGitHub(event), DOCKER: "here", SERVICE_IMAGE_NETWORK: "ours" },
+    });
+    const everything = {
+      "npm run check": ["checked, new packages"],
+      "npm test": ["packages new, build new", "tested undefined in undefined"],
+      "npm run test-image": ["built from new", `tested ${id} in ours`],
+    };
+
+    const runs = fullRuns();
+    assert.deepEqual([...new Set([...runs.values()].map(({ event }) => event))].sort(), ["push", "schedule", "workflow_dispatch"]);
+    for (const [name, full] of runs) {
+      const { status, ran, output } = await run(full);
+      assert.deepEqual([status, ran], [0, everything[name.split(": ")[1]]], `${name}\n${output}`);
+      assert.match(output, /This isn't a pull request, so every test runs, without dejavu/, name);
+    }
+    // The same results do count for a pull request, or the runs above would prove nothing.
+    for (const full of [...runs.values()].filter(({ event }) => event === "push")) {
+      const { ran, output } = await run({ ...full, event: "pull_request" });
+      assert.deepEqual(ran, [], output);
+    }
+  });
+}
+
 test("npm run test-image: a pass or a failure is only recorded for an image that was built and tested", async () => {
   const at = ownProject({ "e2e/contract.test.js": imageTests });
   const tool = withDocker();
@@ -183,18 +255,7 @@ test("npm run test-image: a pass or a failure is only recorded for an image that
 });
 
 test("the contract's npm run check: old packages are made again, and a pass is left out the next time", async () => {
-  const at = ownProject({
-    "contract/run-check": read("contract/run-check"),
-    "contract/package.json": JSON.stringify({ private: true, type: "module", scripts: JSON.parse(read("contract/package.json")).scripts, dependencies: { older: "file:older" } }),
-    "contract/older/package.json": JSON.stringify({ name: "older", version: "0.0.0" }),
-    "contract/check.js": `import { appendFileSync, existsSync } from "node:fs";
-appendFileSync(process.env.MARKS, "checked, " + (existsSync("node_modules/left-over") ? "old" : "new") + " packages\\n");
-`,
-  });
-  execFileSync("chmod", ["+x", "contract/run-check"], { cwd: at.path });
-  execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: join(at.path, "contract"), stdio: "ignore" });
-  at.git("add", ".");
-  at.git("commit", "-qm", "contract");
+  const at = ownProject(contractProject);
   mkdirSync(join(at.path, "contract/node_modules/left-over"), { recursive: true });
 
   const { env } = await world.login();

@@ -1,9 +1,9 @@
 #!/bin/sh
-# `npm run check`, through the released `dejavu` if it is installed. As in e2e/run-tests, what Git
-# ignores is made again first, and only the last command may log in to Déjà vu.
+# `npm run check`, through e2e/run-suite. As in e2e/run-tests, what Git ignores is made again first, and
+# only the last command may log in to Déjà vu.
 set -eu
 cd "$(dirname "$0")"
 rm -rf node_modules
 env -u DEJAVU_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
   npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
-exec ../e2e/released-dejavu run --suite contract -- node check.js
+exec ../e2e/run-suite contract -- node check.js
