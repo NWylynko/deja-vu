@@ -22,9 +22,10 @@ delete from tests where repository_id = $1::bigint and not exists (select from r
 """
 
 pub fn remove_due_runs(mut db: pg.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { pg.Error } {
-    let due = db.query("select distinct repository_id::text from runs where $DUE limit 10", [], 8, .Auto)?.rows
+    let due = db.query("select distinct repository_id::text, github_id::text from runs join repositories on repositories.id = repository_id where $DUE limit 10", [], 8, .Auto)?.rows
     for row in due {
         let repository = cell(row[0])
+        let github_id = cell(row[1])
         let removed = db.tx { mut tx =>
             // The same lock as for saving, but if it is taken, the next save tries again.
             let free = tx.query("select id from repositories where id = $1::bigint for no key update skip locked", [pg.Param.text(repository)], 9, .Auto)?.rows
@@ -36,6 +37,6 @@ pub fn remove_due_runs(mut db: pg.Conn) needs { std.sys.Net, std.sys.Poll, std.s
                 count
             }
         }?
-        std.sys.Stdio.eprintln("cleanup: removed $removed runs of repository $repository")
+        if removed > 0 { std.sys.Stdio.eprintln("cleanup: removed $removed runs of repository $github_id") }
     }
 }

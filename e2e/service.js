@@ -109,6 +109,14 @@ export async function startService({ issuer: issuerOptions, settings: moreSettin
       return body;
     },
 
+    /** Waits until the log has this whole line. It can arrive just after the answer to its request. */
+    async waitForLogLine(line) {
+      const signal = AbortSignal.timeout(10_000);
+      while (!log.join("").split("\n").slice(0, -1).includes(line)) {
+        await once(running.service.stderr, "data", { signal }).catch(() => { throw new Error(`"${line}" isn't in the log: ${log.join("")}`); });
+      }
+    },
+
     async stop() {
       running.service.removeAllListeners("exit");
       running.service.kill();

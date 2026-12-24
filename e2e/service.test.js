@@ -193,6 +193,40 @@ test("a run is removed a day after its branch, or after 30 days, with every run 
   assert.deepEqual(rows.map(({ name }) => name), ["Test2", "Test4", "Test6", "Test7"]);
 });
 
+test("the log says how many runs a deleted branch marked, and how many cleaning up removed", async () => {
+  const [shop, busy] = [running.addRepository(), running.addRepository("example/busy")];
+  const token = running.createToken(shop);
+  const report = async (branch) => {
+    const { status, body } = await running.call("DELETE", `/v1/branches/${encodeURIComponent(branch)}`, { token });
+    assert.deepEqual([status, body], [204, ""]);
+  };
+  const from = running.log.join("").length;
+  for (const tree of ["1", "2", "3"]) await running.saveRun(shop, run([result("TestSecret")], { tree: tree.repeat(40), branch: "agent/secret" }));
+  await running.saveRun(shop, run([result("TestSecret")], { branch: "main" }));
+  await running.saveRun(busy, run([result("TestSecret")], { branch: "agent/secret" }));
+  const marked = (count) => `branch deleted: marked ${count} runs of repository ${shop.githubId}`;
+  const removed = (count, { githubId }) => `cleanup: removed ${count} runs of repository ${githubId}`;
+  await report("agent/secret");
+  await running.waitForLogLine(marked(3));
+  await report("agent/secret-nobody-knows");
+  await running.waitForLogLine(marked(0));
+
+  await running.database.query(
+    "update runs set recorded_at = recorded_at - interval '31 days' from repositories where repositories.id = repository_id and github_id = any($1)", [[shop.githubId, busy.githubId]]);
+  // While another save holds the repository, nothing of it can be removed, so nothing is logged.
+  const holder = await running.database.connect();
+  await holder.query("begin");
+  await holder.query("select id from repositories where github_id = $1 for update", [busy.githubId]);
+  await running.saveRun(shop, run([], { tree: "9".repeat(40) }));
+  await running.waitForLogLine(removed(4, shop));
+  await holder.query("rollback");
+  holder.release();
+  await running.saveRun(shop, run([], { tree: "9".repeat(40) }));
+  await running.waitForLogLine(removed(1, busy));
+
+  assert.deepEqual(running.log.join("").slice(from).trim().split("\n"), [marked(3), marked(0), removed(4, shop), removed(1, busy)]);
+});
+
 test("the operator manages repositories and tokens, and only hashes are stored", async () => {
   const shop = running.addRepository("example/managed");
   const [first, second] = [running.createToken(shop), running.createToken(shop)];
