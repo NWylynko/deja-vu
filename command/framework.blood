@@ -7,6 +7,7 @@ namespace dejavu
 pub enum Framework {
     Go { go: GoTest },
     Node { node: NodeTest },
+    Playwright { playwright: PlaywrightTest },
     Rust { rust: RustTest },
     Vitest { vitest: VitestRun },
     /// Any command without a file of its own: one result for the whole command.
@@ -23,6 +24,7 @@ pub struct TestResult { name: str, outcome: Outcome, milliseconds: u64 }
 /// What to run, now that some tests have passed before.
 pub struct Plan {
     commands: Vec<Vec<str>>,
+    /// What the framework is told to leave out, if we know it beforehand.
     left_out: Vec<str>,
     /// Where the framework's own files are. `finish` removes it.
     folder: str = "",
@@ -34,6 +36,8 @@ pub struct RunReport {
     gaps: Vec<str> = [],
     /// Tests that ran, with or without a result to save.
     ran: u64 = 0,
+    /// Tests that our reporter left out, besides those in the plan.
+    left_out: u64 = 0,
     /// Something failed, whatever the exit status says.
     broke: bool = false,
     /// Why this run can't be trusted at all, such as a test left out by mistake. The command then runs
@@ -50,6 +54,7 @@ pub fn Framework.parse(argv: Vec<str>) -> Framework fails { Doubt } {
     if argv.len() >= 2 && argv[0] == "go" && argv[1] == "test" { return .Go { go: GoTest.parse(argv)? } }
     if argv.len() >= 2 && argv[0] == "node" && argv.contains("--test") { return .Node { node: NodeTest.parse(argv)? } }
     if argv.len() >= 2 && argv[0] == "vitest" && argv[1] == "run" { return .Vitest { vitest: VitestRun.parse(argv)? } }
+    if argv.len() >= 2 && argv[0] == "playwright" && argv[1] == "test" { return .Playwright { playwright: PlaywrightTest.parse(argv)? } }
     if is_rust_test(argv) { return .Rust { rust: RustTest.parse(argv)? } }
     .Whole { command: WholeCommand { argv: argv.clone() } }
 }
@@ -60,6 +65,7 @@ pub fn Framework.is_part_of(mine: Framework, suite: Framework) -> bool {
         .Go { go } => if suite is .Go { go: whole } { go.is_part_of(whole) } else { false },
         .Node { node } => if suite is .Node { node: whole } { node.is_part_of(whole) } else { false },
         .Vitest { vitest } => if suite is .Vitest { vitest: whole } { vitest.is_part_of(whole) } else { false },
+        .Playwright { playwright } => if suite is .Playwright { playwright: whole } { playwright.is_part_of(whole) } else { false },
         // With fewer packages, Cargo can build the same test with other features.
         .Rust { .. } => false,
         .Whole { .. } => false,
@@ -75,6 +81,7 @@ pub fn Framework.environment(framework: Framework, language: str) -> Environment
         .Node { .. } => NodeTest.environment()?,
         .Rust { .. } => RustTest.environment()?,
         .Vitest { .. } => VitestRun.environment()?,
+        .Playwright { .. } => PlaywrightTest.environment()?,
         .Whole { command } => {
             // With `one_result`, this can be a command whose tests can be left out from outside.
             let program = command.argv[0].clone()
@@ -82,6 +89,7 @@ pub fn Framework.environment(framework: Framework, language: str) -> Environment
             if program == "node" { check_node_options()? }
             if program == "cargo" { check_rust_settings()? }
             if program == "vitest" { check_vitest_settings()? }
+            if program == "playwright" { check_playwright_settings()? }
             let machine = this_machine()?
             Environment { language: installed_version(language)?, ..machine }
         },
@@ -95,6 +103,7 @@ pub fn Framework.prepared(framework: Framework) -> Framework needs { std.sys.Pro
         .Node { node } => .Node { node: node.prepared()? },
         .Rust { rust } => .Rust { rust: rust.prepared()? },
         .Vitest { .. } => framework.clone(),
+        .Playwright { .. } => framework.clone(),
         .Whole { .. } => framework.clone(),
     }
 }
@@ -106,6 +115,7 @@ pub fn Framework.runs(framework: Framework, name: str) -> bool {
         .Node { node } => node.runs(name),
         .Rust { .. } => true,
         .Vitest { vitest } => vitest.runs(name),
+        .Playwright { playwright } => playwright.runs(name),
         .Whole { command } => command.name() == name,
     }
 }
@@ -117,6 +127,7 @@ pub fn Framework.plan(framework: Framework, passed: Vec<str>, fresh: bool) -> Pl
         .Node { node } => node.plan(passed)?,
         .Rust { rust } => rust.plan(passed)?,
         .Vitest { vitest } => vitest.plan(passed)?,
+        .Playwright { playwright } => playwright.plan(passed)?,
         .Whole { command } => command.plan(passed),
     }
 }
@@ -131,6 +142,7 @@ pub fn Framework.read_line(framework: Framework, line: str, mut report: RunRepor
         .Rust { .. } => read_doc_test_line(line, mut report),
         .Node { .. } => "$line\n",
         .Vitest { .. } => "$line\n",
+        .Playwright { .. } => "$line\n",
         .Whole { .. } => "$line\n",
     }
 }
@@ -147,6 +159,10 @@ pub fn Framework.finish(framework: Framework, exit: std.sys.Exit, milliseconds: 
         },
         .Vitest { .. } => {
             read_reporter_lines("Vitest", exit, plan.folder, mut report)
+            ""
+        },
+        .Playwright { .. } => {
+            read_reporter_lines("Playwright", exit, plan.folder, mut report)
             ""
         },
         .Rust { rust } => {
@@ -167,6 +183,7 @@ pub fn Framework.list(framework: Framework) -> Vec<str> needs { std.sys.Process,
         .Node { .. } => fail Doubt { reason: "Node can't name its tests without running them" },
         .Rust { rust } => rust.list()?,
         .Vitest { .. } => fail Doubt { reason: "Vitest can't name its tests without loading their files" },
+        .Playwright { .. } => fail Doubt { reason: "Playwright can't name its tests without loading their files" },
         .Whole { command } => [command.name()],
     }
 }

@@ -59,7 +59,7 @@ pub fn run(options: RunOptions) -> u8
     if report.doubt.len() > 0 && !was_stopped(last)? { return run_in_doubt(report.doubt, options.argv)? }
     if exit == 0 && report.broke { exit = 1 }
     save(job, report, last, again)?
-    finish(Verdict { exit, ran: report.ran, skipped: plan.left_out.len() })?
+    finish(Verdict { exit, ran: report.ran, skipped: plan.left_out.len() + report.left_out })?
 }
 
 priv fn finish(v: Verdict) -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {

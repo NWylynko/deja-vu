@@ -35,6 +35,29 @@ Vitest 4 and 5 need no change to your config. In `dejavu.json`, the suite's comm
 - Vitest's default reporter is used, not the ones in your config.
 - If tests in a file need the ones before them, set `"one_result": true` for the suite.
 
+## Playwright
+
+Playwright 1.65 and newer 1.x need no change to your config. In `dejavu.json`, the suite's command is `["playwright", "test"]`, and the package script calls the safety net:
+
+```json
+{ "scripts": { "e2e": "scripts/dejavu run --suite e2e -- playwright test" } }
+```
+
+- Only the tests that passed are left out. Your own reporters still run, but show only the tests that ran.
+- **A `serial` group** is left out only when all its tests have passed.
+- **Setup projects, `globalSetup` and `webServer`** run again whenever a test needs them. When the whole suite has passed, nothing starts.
+- **Git has to ignore what a run writes,** such as `test-results/` and `playwright-report/`. Otherwise the code counts as changed, and nothing is recorded.
+
+**Every test runs and nothing is recorded** when a pass could mean less than it seems:
+
+- A server from your config was already running, and `reuseExistingServer` would use it. It can run other code, so stop it first.
+- `baseURL` is set, but the config has no `webServer` and no `globalSetup`. Then nobody knows which code the server runs.
+- `ignoreSnapshots` is on, or `updateSnapshots` is anything but `none` or `default`.
+- A `test.only` was left behind.
+- With shards. To split the tests over several jobs, give each job a suite of its own, with a project or files instead of a shard.
+
+**What it can't see:** the browser's version, unless Playwright's own is used, and environment variables that your config reads, such as the address of another server. A build made before the tests goes unnoticed too, so let `webServer` make it: `npm run build && npm start`.
+
 ## Running the service
 
 The image is `ghcr.io/nwylynko/deja-vu-service`. It serves plain HTTP on port 8080, so put a proxy with HTTPS in front of it. It makes its own tables in an empty Postgres database.

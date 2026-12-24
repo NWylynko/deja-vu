@@ -15,13 +15,16 @@ It is a small HTTP service on Postgres and one command-line tool, both written i
 | cargo-nextest 0.9.154 | JUnit file | Filter by binary and test | Compiling |
 | `node --test` 24.18.0 | Custom reporter | `--test-rerun-failures`, a file of passed tests | Loading files, top-level hooks |
 | Vitest 5.1.2 and 4.1.12 | Custom reporter | The same reporter: whole files aren't loaded, and a setup file it adds skips single tests with `ctx.skip()` | `beforeAll`, `afterEach` and loading, in files with a test left to run |
-| Playwright 1.66.1 | JSON reporter | `--test-list-invert`, a file of names | `globalSetup`, `webServer` |
+| Playwright 1.66.1 and 1.65.0 | Custom reporter, next to the project's own | The same reporter, through `preprocess` | Loading files; `globalSetup` and `webServer`; setup projects that a test left to run needs |
 
 - **Rust needs cargo-nextest,** which runs each test in its own process. All 226 Rust tests in agentic-dev-machines (ADM) pass under it. It leaves out doc tests, so `cargo test --doc` always runs those. For a suite `cargo test`, `dejavu` runs both.
 - **Vitest needs nothing in the repository's config.** It has no flag for a setup file, but a reporter can add one before Vitest reads any test. We don't use `--exclude`: it takes patterns, so a file called `[id].test.ts` could leave out another one.
 - **The suite's command must start with `vitest run`,** as in a package script. Behind `npx` or `pnpm exec` it counts as one result.
 - **With `dejavu`, Vitest uses its default reporter,** and the one for GitHub there. The reporters in the project's config don't run.
-- **Playwright `serial` groups** are skipped whole or not at all: skipping the first test broke the second.
+- **Playwright needs nothing in the config either.** `--add-reporter` keeps the project's own reporters. We don't use `--test-list-invert`: it splits a title at `>`, and the name of a group there means everything in it. `preprocess` leaves out exact tests.
+- **Playwright `serial` groups** are skipped whole or not at all: skipping the first test broke the second. One skipped or flaky test in a group makes the whole group run again.
+- **Playwright's setup and teardown projects** run in full whenever a test needs them. If one of their tests has no pass, the tests that need them run too.
+- **The suite's command must start with `playwright test`.** Behind `npx` or `pnpm exec` it counts as one result.
 
 ## 2. A test's identity
 
@@ -63,6 +66,22 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
 - **The image and other installed tools are not compared,** so each project has to keep development and CI the same. The best way is one image, pinned by digest, for both. If they differ, a test that passed in one place is skipped in the other, although it might have failed there. And a test that fails in only one place stops the other too.
 
+**What makes a Playwright pass worth less than a unit test's.** The browser, a server and pictures are part of it, and not all of them are in the Git tree.
+
+| | What we do |
+| --- | --- |
+| A missing snapshot, written on the first run | Playwright fails that test. The new file also means that the code changed, so nothing is recorded, unless Git ignores it |
+| `updateSnapshots` other than `none` or `default`, and `ignoreSnapshots` | The plain command runs: a snapshot was written or skipped, not compared |
+| `reuseExistingServer`, and something already listens there | The plain command runs: that server can run other code |
+| `baseURL` without `webServer` or `globalSetup` | The plain command runs: nothing says which code is tested |
+| Shards | The plain command runs. Playwright divides what is left, so two jobs that leave out different tests could both miss one |
+| Setup projects | Point 1 |
+| The browser's version | **Not compared.** Playwright's own browser belongs to its version, which is in the lockfile. With `channel` or `executablePath`, it is another installed tool |
+| Fonts and graphics, which change screenshots | **Not compared,** like the rest of the image |
+| Variables that the config reads, such as `CI` | **Not compared.** What Playwright's own template does with `CI` is covered: retries, `test.only`, `reuseExistingServer`, and `ignoreSnapshots` as its documentation shows it |
+| A build made before the tests, such as `dist/` | **Not compared:** Git ignores it. `webServer` should make it |
+| Data in a database or on another server | **Not compared.** `max_age_hours` helps |
+
 **When main has moved, recommendation: pull request CI tests the branch's own commit, and main is tested after each merge.**
 
 - **Why:** by default GitHub checks out a trial merge with main. Once main moves, no agent has tested that code, so everything would run again. That applied to 29 of 81 recent runs in clubhouse-cli and 13 of 106 in ADM. The workflow checks out `github.event.pull_request.head.sha` instead.
@@ -80,12 +99,16 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **A package that breaks without naming a test** records none of its tests, not even the passes. Any of them could be the cause, and leaving it out next time would hide the problem.
 - **A Node test file counts only if it reached its end.** After `process.exit(0)`, Node calls the whole file passed and leaves out its tests without a word. Nothing of that file is recorded, and the suite isn't complete. The same goes for a file without any `node:test` tests. A Rust test that ends its process is noticed too.
 - **If Node leaves out the wrong test,** because a loop makes other tests than before, everything runs again and nothing is recorded.
-- **If our own report breaks,** says something else than the exit status, or Node, Vitest or cargo-nextest fails without saying which test or file is to blame, the plain command runs and decides, and nothing is recorded. A failure that the report names counts without a second run.
-- **An interrupted run** saves the Node files that had ended. For Rust and Vitest it saves nothing, because their reports are written at the very end.
+- **If our own report breaks,** says something else than the exit status, or Node, Vitest, Playwright or cargo-nextest fails without saying which test or file is to blame, the plain command runs and decides, and nothing is recorded. A failure that the report names counts without a second run.
+- **An interrupted run** saves the Node files that had ended. For Rust, Vitest and Playwright it saves nothing, because their reports are written at the very end.
 - **An error outside Vitest's tests,** such as a promise nobody waited for or a process that died, can come from any file. Vitest even calls that file passed. So no pass of that run is recorded.
 - **A Vitest file that breaks while some of its tests are left out** runs again with the plain command, because our setup file could be the cause.
 - **What we don't know in Vitest,** the plain command runs: other major versions, browser mode, type checks, and coverage when something would be left out.
-- **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both.
+- **Playwright blames a test for what another one did:** an error in `afterAll`, or a promise that an earlier test left behind. The failure is recorded, but no pass from the file that caused it.
+- **An error outside Playwright's tests,** such as in `globalTeardown`, can come from any of them, so no pass of that run is recorded. If the process of a test dies, Playwright names that test, so it counts as a failure.
+- **`test.only` in Playwright:** the plain command runs, because the other tests would be missing without a word.
+- **What we don't know in Playwright,** the plain command runs: versions before 1.65 or from 2, shards, and flags such as `--grep`. With its coverage reporter, nothing is left out.
+- **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both. In Playwright, a test with a skipped step isn't recorded either, nor one that fails as expected (`test.fail`), because it can fail for another reason.
 
 ## 5. HTTP API and tables
 
@@ -140,7 +163,7 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
 - A command it doesn't know, such as a linter, is recorded as one result, unless it couldn't start or was stopped (exit status 126 and up). Vulnerability audits stay outside it, because their answer changes without the code changing.
 - `dejavu check --suites unit,lint` lets a job stop before installing anything. It takes the language version from `dejavu.json` and prints one word: `passed`, `run` or `failed`. Only `failed` has an exit status other than 0. When in doubt it says `run`.
 - `dejavu run --no-skip` runs everything, for releases. Its results replace older ones, as with `--rerun`.
-- `dejavu status` lists what passed, failed or is missing. To name missing Go or Rust tests it has to compile them. Node can't name its tests without running them, nor Vitest without loading their files.
+- `dejavu status` lists what passed, failed or is missing. To name missing Go or Rust tests it has to compile them. Node can't name its tests without running them, nor Vitest and Playwright without loading their files.
 - **When the whole suite has passed,** `dejavu run` ends at once, without compiling.
 
 The service and the command talk over the HTTP API. The "SDKs" are the small reporter files some frameworks need, each written in its framework's own language.
@@ -227,6 +250,7 @@ This is how we adopt Déjà vu in our own projects. The product doesn't enforce 
 - The action on a real pull request from a fork, and across separate runs. CI runs it with GitHub's real login, but against a service on the same machine.
 - The deleted-branch workflow in our own repositories, because it only runs once it is on `main`. In public repositories that delete branches automatically, the same kind of workflow started 4 to 18 seconds after a merge. A merge that a workflow makes with its own `GITHUB_TOKEN` starts none, so those results go after 30 days.
 - Go's shared cache on a real GitHub runner, or with `-race`.
-- macOS, Windows, ARM, Playwright with a real browser, and the real Postgres cluster.
+- macOS, Windows, ARM, and the real Postgres cluster.
+- Playwright with Firefox, WebKit or its own Chromium. The tests use the Chromium of the dev image.
 - `test.only` in Vitest: a file with nothing else passes in a workspace, and is then skipped in CI, where Vitest refuses `only`.
 - Whether clubhouse-cli's full tests pass in agents' workspaces. In mine, two of its 49 Go packages had one failing test each.
