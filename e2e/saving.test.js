@@ -35,7 +35,7 @@ const flaky = `if _, err := os.Stat(os.Getenv("OUTSIDE")); err == nil { t.Fatal(
 
 for (const [how, again] of Object.entries({
   "--rerun": { options: ["--rerun"] },
-  "a second attempt on GitHub": { more: { GITHUB_ACTIONS: "true", GITHUB_RUN_ATTEMPT: "2" } },
+  "a second attempt on GitHub": { more: { GITHUB_ACTIONS: "true", GITHUB_RUN_ATTEMPT: "2", GITHUB_HEAD_REF: "agent/cart" } },
 })) {
   test(`a failure stops the next run, until ${how} runs it again and replaces it`, async () => {
     const at = world.shop(flaky);
@@ -243,11 +243,12 @@ test("a service that can't save, or is slow, changes nothing about the result", 
 
 test("in a GitHub job, it asks GitHub for a login itself, for the lookup and again for saving", async (t) => {
   const at = world.shop();
-  const { env } = await world.recorded(at, { "cart TestAdd": "passed" });
+  const { env, repository } = await world.recorded(at, { "cart TestAdd": "passed" });
+  const login = world.service.issuer.token(repository, { claims: { head_ref: "agent/from-github" } });
   const asked = [];
   const github = createServer((request, response) => {
     asked.push([request.url, request.headers.authorization]);
-    response.end(JSON.stringify({ count: 1, value: env.DEJAVU_TOKEN }));
+    response.end(JSON.stringify({ count: 1, value: login }));
   }).listen(0, "127.0.0.1");
   await once(github, "listening");
   t.after(() => github.close());
@@ -257,13 +258,51 @@ test("in a GitHub job, it asks GitHub for a login itself, for the lookup and aga
   } });
   assert.deepEqual([status, ran, world.saved.at(-1).branch], [0, everything.slice(1), "agent/from-github"], output);
   assert.deepEqual(asked, Array(2).fill(["/token?api-version=2.0&audience=https%3A%2F%2Fdejavu.wylynko.dev", "Bearer for-this-job"]));
-  assert.ok(!output.includes("for-this-job") && !output.includes(env.DEJAVU_TOKEN));
+  assert.ok(!output.includes("for-this-job") && !output.includes(login));
+});
+
+test("GitHub's login saves under its own branch, for every event our projects use", async () => {
+  const main = { ref: "refs/heads/main", head_ref: "" };
+  const jobs = [
+    [{ event_name: "pull_request", ref: "refs/pull/7/merge", head_ref: "agent/deja/cart" }, "agent/deja/cart"],
+    [{ event_name: "push", ...main }, "main"],
+    [{ event_name: "workflow_dispatch", ref: "refs/heads/release/1.0", head_ref: "" }, "release/1.0"],
+    [{ event_name: "schedule", ...main }, "main"],
+    [{ event_name: "delete", ...main }, "main"],
+    [{ event_name: "push", ref: "refs/tags/main", head_ref: "" }, null],
+  ];
+  const at = world.shop();
+  at.git("checkout", "-q", "--detach"); // As actions/checkout leaves it.
+  for (const [claims, branch] of jobs) {
+    const { env, repository } = await world.login({ claims });
+    const { status, output } = await world.run(at, { env: { ...env, GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: claims.event_name, GITHUB_REF: claims.ref, GITHUB_HEAD_REF: claims.head_ref } });
+    assert.equal(status, 0, output);
+    assert.match(output, /saved 5 results/, claims.event_name);
+    const { rows } = await world.service.database.query("select branch from runs join repositories on repositories.id = repository_id where github_id = $1", [repository.githubId]);
+    assert.deepEqual(rows, [{ branch }], claims.event_name);
+  }
+});
+
+test("a save under another branch than the login's is refused, and the tests' own result still counts", async () => {
+  const at = world.shop(flaky);
+  const { env, repository } = await world.login({ claims: { head_ref: "agent/another" } });
+  const outside = `${at.path}.outside`;
+  writeFileSync(outside, "");
+  for (const [broken, expected] of [[{}, 0], [{ OUTSIDE: outside }, 1]]) {
+    const { status, ran, output } = await world.run(at, { env: { ...env, ...broken } });
+    assert.deepEqual([status, ran], [expected, everything], output);
+    assert.match(output, /could not save the results: .*403/);
+    assert.doesNotMatch(output, /saved \d+ results/);
+  }
+  const { rows } = await world.service.database.query("select 1 from runs join repositories on repositories.id = repository_id where github_id = $1", [repository.githubId]);
+  assert.deepEqual(rows, []);
 });
 
 test("without a branch, as for a tag, the run is saved without one", async () => {
   const at = world.shop();
   at.git("checkout", "-q", "--detach");
-  await world.run(at, await world.login());
+  const { output } = await world.run(at, await world.login({ own: true }));
+  assert.match(output, /saved 5 results/);
   assert.equal("branch" in world.saved.at(-1), false);
 });
 

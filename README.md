@@ -12,14 +12,14 @@ Déjà vu compares the code, the operating system (Linux, macOS or Windows), the
 You need `dejavu.json` and a copy of `scripts/dejavu` in your repository, and your repository on the service's list. Then copy two workflows from `examples/`, and replace `FULL_COMMIT_SHA` with a full commit of this repository:
 
 - **`tests.yml`** asks Déjà vu before it installs anything. If a test already failed on this code, the job fails at once. If everything has passed, it skips the rest. Otherwise it runs your test command, which leaves out what has passed.
-- **`deleted-branches.yml`** reports deleted branches, also those GitHub deletes after a merge, so that their results are removed a day later.
+- **`deleted-branches.yml`** reports deleted branches, also those GitHub deletes after a merge, so that their results are removed a day later. The service accepts that only from a workflow that runs on `delete`.
 
 **The action** installs the `dejavu` release it pins by version and checksum, for the steps after it. `suites` says which suites to ask about. Its output `answer` is `passed`, `run` or `failed`. **Skip a step only with `if: steps.dejavu.outputs.answer != 'passed'`**, so that anything unexpected runs the tests.
 
 - **It never holds up a pull request by itself.** If the download, the checksum, the login or the service fails, it says so and every test runs. It fails only for a recorded failure, and "Re-run jobs" runs that test again.
 - **A test that never finished isn't recorded:** it was killed, crashed, ran out of memory or reached its own time limit. The job fails, but the test runs again next time.
 - **The login** is GitHub's own, for one job, so there is no secret to store. The job needs `id-token: write`, and `contents: read` to check out.
-- **A job with that login runs the pull request's own code,** so anyone who can push a branch to your repository can record results for it, also false ones.
+- **A job with that login runs the pull request's own code,** so anyone who can push a branch to your repository can record results for it, also false ones. It saves them only under its own branch, but they count for the same code on any branch. So main must run every test: the example asks Déjà vu only on pull requests.
 - **Pull requests from forks** get no login, so all their tests run.
 - **Never use it in a `pull_request_target` workflow.** That runs with your repository's login, also for a stranger's code. The action warns and does nothing there, and the service refuses the login.
 - It needs a Linux x64 runner with glibc 2.36 or newer, such as `ubuntu-24.04`. Elsewhere, every test runs.

@@ -93,9 +93,9 @@ export async function startWorld() {
     },
 
     /** A new repository on the service, and what `dejavu` needs to log in to it: GitHub's token, or the repository's own. */
-    async login({ own = false } = {}) {
+    async login({ own = false, claims } = {}) {
       const repository = service.addRepository();
-      return { repository, env: { DEJAVU_URL: url, DEJAVU_TOKEN: own ? service.createToken(repository) : service.issuer.token(repository) } };
+      return { repository, env: { DEJAVU_URL: url, DEJAVU_TOKEN: own ? service.createToken(repository) : service.issuer.token(repository, { claims }) } };
     },
     /** The same, with a run already saved. */
     async recorded(at, outcomes = {}, more = {}) {

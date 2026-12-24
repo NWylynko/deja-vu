@@ -19,20 +19,20 @@ before(async () => {
   world = await startWorld();
   // GitHub's login: the job asks here for a token, with a secret of its own.
   github = createServer((request, response) => {
-    const repository = world.repositories.get(request.headers.authorization);
+    const { repository, claims } = world.jobs.get(request.headers.authorization) ?? {};
     const audience = new URL(request.url, "http://github").searchParams.get("audience");
     if (!repository || audience !== "https://dejavu.wylynko.dev") return response.writeHead(403).end();
-    response.end(JSON.stringify({ value: world.service.issuer.token(repository) }));
+    response.end(JSON.stringify({ value: world.service.issuer.token(repository, { claims }) }));
   }).listen(0, "127.0.0.1");
-  world.repositories = new Map();
+  world.jobs = new Map();
   await once(github, "listening");
 });
 after(async () => { github.close(); github.closeAllConnections(); await world.stop(); });
 
 /** What a job with `id-token: write` has in its environment. */
-function jobLogin(repository = world.service.addRepository()) {
-  const secret = `job-${repository.githubId}`;
-  world.repositories.set(`Bearer ${secret}`, repository);
+function jobLogin(repository = world.service.addRepository(), claims) {
+  const secret = `job-${world.jobs.size}`;
+  world.jobs.set(`Bearer ${secret}`, { repository, claims });
   return { DEJAVU_URL: world.url, ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${github.address().port}/token?job=1`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: secret };
 }
 
@@ -177,17 +177,24 @@ test("deleted-branch action: marks exactly that branch, and fails loudly if it c
   const branches = ["agent/été#1%2F", "agent/other"];
   for (const branch of branches) await world.record(at, repository, {}, { branch });
   const report = (env) => world.run(at, { program: process.execPath, args: [join(root, "deleted-branch/report.mjs")], env: { INPUT_BRANCH: branches[0], ...env } });
-  const env = jobLogin(repository);
+  // GitHub names the default branch in the login, not the deleted one.
+  const deleted = { event_name: "delete", ref: "refs/heads/main", head_ref: "" };
+  const env = jobLogin(repository, deleted);
+  const marked = async () => (await world.service.database.query(
+    "select branch from runs join repositories on repositories.id = repository_id where github_id = $1 and branch_deleted_at is not null", [repository.githubId])).rows;
+
+  const fromPullRequest = await report(jobLogin(repository, { head_ref: branches[0] }));
+  assert.equal(fromPullRequest.status, 1, fromPullRequest.output);
+  assert.match(fromPullRequest.output, /::error::.*the service answered 403/);
+  assert.deepEqual(await marked(), []);
 
   const reported = await report(env);
   assert.equal(reported.status, 0, reported.output);
-  const { rows } = await world.service.database.query(
-    "select branch from runs join repositories on repositories.id = repository_id where github_id = $1 and branch_deleted_at is not null", [repository.githubId]);
-  assert.deepEqual(rows, [{ branch: branches[0] }]);
+  assert.deepEqual(await marked(), [{ branch: branches[0] }]);
 
   const refusals = {
     "id-token: write": { DEJAVU_URL: world.url },
-    "401": jobLogin({ githubId: 1, name: "example/unknown" }),
+    "401": jobLogin({ githubId: 1, name: "example/unknown" }, deleted),
     "403": { ...env, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "unknown" },
     "branch": { ...env, INPUT_BRANCH: "" },
     "https": { ...env, DEJAVU_URL: "http://example.com" },

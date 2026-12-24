@@ -4,7 +4,7 @@ name: tests
 on:
   pull_request: # Never `pull_request_target`.
   push:
-    branches: [main] # Tests main after each merge. If the pull request contained main, its passes count.
+    branches: [main] # Tests main after each merge. Nothing is left out there.
 
 permissions: {}
 
@@ -22,7 +22,9 @@ jobs:
           persist-credentials: false
 
       # Before anything is installed. Fails here if a test already failed on this code.
-      - uses: NWylynko/deja-vu@FULL_COMMIT_SHA
+      # Only on a pull request: without this step nothing is asked, so main runs every test.
+      - if: github.event_name == 'pull_request'
+        uses: NWylynko/deja-vu@FULL_COMMIT_SHA
         id: dejavu
         with:
           suites: unit
