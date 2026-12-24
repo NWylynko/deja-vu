@@ -21,6 +21,7 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
 - `dev-image/`: the image agents work in, ADM's coding image with every tool the checks need. `smoke-test` runs the checks in it.
 - `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects. `vitest-4/` only installs Vitest 4 next to 5; `npm ci` in `e2e/` does both.
+- `dejavu.json` and `e2e/sample-shop/`: a tiny Go suite, `sample`, that tries the action against the real service.
 
 Change the contract and its cases together, and before the code that relies on them.
 
@@ -77,6 +78,11 @@ Six checks run on every pull request. Don't rename their jobs, because `main` ca
 - **`action-without-login`:** what a fork gets.
 - **`gitleaks`:** looks for secrets in the full history. If it finds a real one, tell the maintainer, who replaces it; deleting it in a later commit doesn't help. Never repeat the value anywhere.
 - **`workflows-reviewed`:** fails when a pull request changes `.github/workflows/` without the `workflows-reviewed` label. The maintainer reads the change and adds the label, which starts the check again. Agents never label their own pull request. The label stays after later pushes, so remove it if the workflows change again.
+
+Two workflows use the real service, https://dejavu.wylynko.dev, through the action as another project would. **Never make them required,** and never let one of the six checks depend on that service.
+
+- **`real-service.yml`** runs the suite `sample`: the job `sample` with the real service, and `sample-without-answer` with an address where nothing answers. It pins the action by commit, so a change to the action reaches it only when someone updates that commit.
+- **`deleted-branches.yml`** reports deleted branches. GitHub runs it from `main` only.
 
 ## Writing Blood
 
