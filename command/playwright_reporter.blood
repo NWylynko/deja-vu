@@ -1,0 +1,199 @@
+/// The reporter that Playwright loads next to the project's own. It leaves tests out, and writes one
+/// JSON object per line, for `ReporterLine`, when the run is over.
+///
+/// - It leaves out exact tests through `preprocess`. `--test-list-invert` takes text, which it trims
+///   and splits at `>`, and a group's name there means everything in the group.
+/// - A `serial` group is left out only when all its tests have passed.
+/// - Setup and teardown projects always run in full when a test needs them. If one of their tests has
+///   no pass, neither do the tests that need them.
+/// - If the process of a test died, or the test ran out of time, it never finished: the machine can be to
+///   blame. So it gets no result, and neither do the tests that passed in that process.
+/// - `onConfigure` comes before any server or test starts, so what we don't know ends the run there.
+/// - Playwright blames an error in `afterAll`, or a promise that an earlier test left behind, on the
+///   test that is running. So no pass from the file that caused it is recorded.
+namespace dejavu
+
+pub const PLAYWRIGHT_REPORTER: str = r#"
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const inFolder = (name) => fileURLToPath(new URL(name, import.meta.url));
+
+const projectOf = (test) => test.titlePath()[1];
+const fileOf = (test) => (projectOf(test) ? `[${projectOf(test)}] ` : "") + test.titlePath()[2];
+const nameOf = (test) => [fileOf(test), ...test.titlePath().slice(3)].join(" › ");
+// A name that can't mean two things: ` › ` and `[ ]` are ours, and half a surrogate pair doesn't survive.
+const isClear = (test) => !/ › |\]/.test(projectOf(test)) && !/ › |^\[.*\] /.test(test.titlePath()[2]) && nameOf(test).isWellFormed();
+const countNames = (tests) => {
+  const count = new Map();
+  for (const test of tests) count.set(nameOf(test), (count.get(nameOf(test)) ?? 0) + 1);
+  return count;
+};
+
+// Whether something already listens there. It has to be known before Playwright starts its servers, and
+// `onConfigure` can't wait, so another process asks. It asks every address itself, because Node's `connect`
+// can stop after the first one of `localhost`. Only NOBODY means no, which a crash can't say by chance.
+const NOBODY = 42;
+const ASK = `const [host, port] = process.argv.slice(1);
+const isFree = (address) => new Promise((resolve) => require("node:net").connect({ host: address, port }, () => resolve(false))
+  .on("error", ({ code }) => resolve(code === "ECONNREFUSED" || code === "EADDRNOTAVAIL")));
+require("node:dns").promises.lookup(host, { all: true })
+  .then((all) => Promise.all(all.map(({ address }) => isFree(address))))
+  .then((free) => process.exit(free.length > 0 && free.every(Boolean) ? ${NOBODY} : 0));`;
+const isTaken = (url) => {
+  const { hostname, port, protocol } = new URL(url);
+  const args = ["-e", ASK, hostname.replace(/^\[|\]$/g, ""), port || (protocol === "https:" ? "443" : "80")];
+  return spawnSync(process.execPath, args, { timeout: 5000 }).status !== NOBODY;
+};
+
+const someStep = (steps, is) => steps.some((step) => is(step) || someStep(step.steps, is));
+const skipsStep = (result) => someStep(result.steps, (step) => step.annotations?.some(({ type }) => type === "skip" || type === "fixme"));
+const failsAfterAll = (result) => someStep(result.steps, (step) => step.error && step.category === "hook" && step.title.startsWith("afterAll"));
+// Playwright calls a test failed when its process died. One that finished also got through its hooks.
+const finished = (result) => result.status !== "timedOut" && (result.status !== "failed" || result.steps.some((step) => step.category === "hook" && step.title === "After Hooks" && step.duration >= 0)
+  && !result.errors.some((error) => /worker process exited unexpectedly/.test(error.message)));
+const isHere = (url) => URL.canParse(url) && /^(localhost|.+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1?\])$/.test(new URL(url).hostname);
+const isBefore = (a, b) => a.line < b.line || (a.line === b.line && a.column <= b.column);
+
+export default class {
+  lines = [];
+  errors = 0;
+  leftOut = [];
+  mustRun = [];
+  say(fields) { this.lines.push(JSON.stringify(fields) + "\n"); }
+  /** Once, at the very end, so that half a report is never a whole one. */
+  write() {
+    this.say({ end: true });
+    writeFileSync(inFolder("report"), this.lines.join(""));
+  }
+
+  version() { return "v2"; } // Only then does Playwright call `onConfigure`.
+  printsToStdio() { return false; }
+
+  onConfigure(config) {
+    this.config = config;
+    const unknown = this.unknown(config);
+    if (!unknown) return;
+    this.say({ doubt: unknown });
+    this.write();
+    process.exit(1);
+  }
+  unknown(config) {
+    // The public config leaves out a list of servers.
+    const internal = Object.getOwnPropertySymbols(config).map((key) => config[key]).find((one) => Array.isArray(one?.webServers));
+    if (!internal) return `dejavu can't see which servers Playwright ${config.version} starts`;
+    if (config.shard) return "with shards, a test can end up in none of them when others are left out";
+    if (!["none", "default"].includes(config.updateSnapshots)) return `updateSnapshots is \`${config.updateSnapshots}\`, which writes snapshots instead of comparing them`;
+    if (config.projects.some((project) => project.ignoreSnapshots)) return "ignoreSnapshots is set, so snapshots aren't compared";
+    const servers = [...internal.webServers, ...config.projects.flatMap((project) => project.webServer ?? [])];
+    const tested = config.projects.map((project) => project.use.baseURL).filter(Boolean);
+    const elsewhere = tested.find((url) => !isHere(url));
+    if (elsewhere) return `${elsewhere} is on another machine, so it can run other code`;
+    if (tested.length > 0 && servers.length === 0 && !config.globalSetup) return `nothing in Playwright's config starts the server at ${tested[0]}, so it can run other code`;
+    for (const { url, port, reuseExistingServer } of servers) {
+      const address = url ?? (port && `http://localhost:${port}`);
+      if (reuseExistingServer && address && isTaken(address)) return `a server already runs at ${address}, and reuseExistingServer lets the tests use it, although it can run other code`;
+    }
+  }
+
+  async preprocess({ suite, testRun }) {
+    if (!this.config) throw new Error("dejavu: this Playwright didn't show its config");
+    const all = suite.allTests();
+    if (all.length === 0) this.say({ doubt: "Playwright found no tests" });
+    const count = countNames(all);
+    // Coverage needs every test.
+    const usable = !this.config.reporter.some(([name]) => name === "coverage");
+    const passed = new Set(usable ? JSON.parse(readFileSync(inFolder("passed.json"), "utf8")) : []);
+    const hasPassed = (test) => isClear(test) && count.get(nameOf(test)) === 1 && passed.has(nameOf(test));
+
+    const helpers = (project) => [...project.dependencies, project.teardown].filter(Boolean);
+    const isHelper = new Set(suite.suites.flatMap((one) => helpers(one.project())));
+    const helpersPassed = (project, seen = new Set()) => suite.suites.every((one) => {
+      const { name } = one.project();
+      if (!helpers(project).includes(name) || seen.has(name)) return true;
+      seen.add(name);
+      return one.allTests().every(hasPassed) && helpersPassed(one.project(), seen);
+    });
+    const group = (test) => {
+      let tests = [test];
+      for (let one = test.parent; one; one = one.parent) if (testRun.mode(one) === "serial") tests = one.allTests();
+      return tests;
+    };
+    for (const one of suite.suites) {
+      if (isHelper.has(one.project().name)) continue;
+      const ready = helpersPassed(one.project());
+      for (const test of one.allTests()) (ready && group(test).every(hasPassed) ? this.leftOut : this.mustRun).push(test);
+    }
+    this.leftOutFiles = new Set(this.leftOut.map(fileOf));
+    for (const test of this.leftOut) testRun.exclude(test);
+    if (this.leftOut.length > 0) console.error(`dejavu: leaving out ${this.leftOut.length} tests that passed on this code`);
+  }
+
+  onBegin(suite) { this.suite = suite; }
+  onError() { this.errors++; }
+
+  onEnd({ status }) {
+    const tests = this.suite.allTests();
+    const ran = tests.filter((test) => test.results.some((result) => result.status !== "skipped"));
+    this.say({ left_out: this.leftOut.length, ran: ran.length });
+    const certain = this.errors === 0 && (status === "passed" || status === "failed");
+    if (!certain) {
+      this.say({ gap: "there was an error outside the tests", failed: this.errors > 0 });
+      // It can be ours: `--forbid-only`, or a test that is missing.
+      if (ran.length === 0 || this.leftOut.length > 0) this.say({ doubt: "there was an error outside the tests" });
+    }
+    const there = new Set(tests);
+    const missing = this.mustRun.find((test) => !there.has(test));
+    if (missing) this.say({ doubt: `${nameOf(missing)} was left out by mistake` });
+    this.results(tests, certain);
+    this.write();
+  }
+
+  results(tests, certain) {
+    const unsure = new Set();
+    for (const test of tests) {
+      if (test.outcome() !== "unexpected") continue;
+      const files = test.results.flatMap((result) => [...(failsAfterAll(result) ? [fileOf(test)] : []), ...result.errors.flatMap((error) => this.otherCauses(error, test, tests))]);
+      for (const file of files) {
+        unsure.add(file);
+        if (this.leftOutFiles.has(file)) this.say({ doubt: `${nameOf(test)} failed, and a test that was left out could be the cause` });
+      }
+    }
+    const unfinished = new Set(tests.flatMap((test) => test.results).filter((result) => !finished(result)).map((result) => result.workerIndex));
+    // It has no number if the process died between two tests. Then it can be any of them.
+    const isSafe = (result) => !unfinished.has(-1) && !unfinished.has(result.workerIndex);
+    const count = countNames([...tests, ...this.leftOut]);
+    for (const test of tests) {
+      const name = nameOf(test);
+      const usable = isClear(test) && count.get(name) === 1;
+      const gap = (why, more) => this.say({ gap: `${name} ${why}`, ...more });
+      const [result, ...retries] = test.results;
+      const milliseconds = Math.max(0, Math.round(test.results.at(-1)?.duration ?? 0));
+      const outcome = test.outcome();
+      if (outcome === "unexpected") {
+        if (!test.results.every(finished)) gap("ran out of time, or its process died", { failed: true });
+        else if (usable) this.say({ name, outcome: "failed", milliseconds });
+        else gap("can't be told apart from other tests", { failed: true });
+      } else if (outcome === "flaky") gap("passed only on a retry", { failed: this.config.failOnFlakyTests });
+      else if (outcome === "skipped") gap("was skipped, or didn't run");
+      else if (retries.length > 0) gap("ran more than once");
+      else if (result.status !== "passed") gap("failed as expected, which can have another cause");
+      else if (skipsStep(result)) gap("skipped a step");
+      else if (!usable) gap("can't be told apart from other tests");
+      else if (!isSafe(result)) gap("passed in a process that a later test didn't finish in");
+      else if (unsure.has(fileOf(test))) gap("passed, but could be the cause of another failure");
+      else if (certain) this.say({ name, outcome: "passed", milliseconds });
+    }
+  }
+  /** The files to doubt if an error comes from the lines of another test. The worker of one file can also run the next. */
+  otherCauses({ location }, test, tests) {
+    const above = tests.filter((one) => one.location.file === location?.file && isBefore(one.location, location));
+    if (above.length === 0) return [];
+    const nearest = above.reduce((a, b) => (isBefore(a.location, b.location) ? b : a)).location;
+    const { file, line, column } = test.location;
+    if (nearest.file === file && nearest.line === line && nearest.column === column) return [];
+    return above.map(fileOf);
+  }
+}
+"#

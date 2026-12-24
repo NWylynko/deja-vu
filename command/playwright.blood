@@ -1,0 +1,118 @@
+/// `playwright test`: which tests to leave out, and what the rest did. Our reporter does both, so a
+/// project needs nothing in its config, and its own reporters still run.
+namespace dejavu
+
+pub struct PlaywrightTest {
+    flags: Vec<str>,
+    projects: Vec<str> = [],
+    /// Patterns, which Playwright compares with whole paths.
+    filters: Vec<str> = [],
+}
+
+/// Reads the flags we understand. All are written as `--name=value`, however they were typed.
+pub fn PlaywrightTest.parse(argv: Vec<str>) -> PlaywrightTest fails { Doubt } {
+    let playwright = PlaywrightTest { flags: [] }
+    let i: u64 = 2
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            playwright.filters.push(arg)
+            continue
+        }
+        if arg == "--project" {
+            // It takes every word up to the next flag.
+            while i < argv.len() && !argv[i].starts_with("-") {
+                playwright.projects.push(argv[i].clone())
+                i += 1
+            }
+            continue
+        }
+        if arg.starts_with("--project=") {
+            playwright.projects.push(arg[10..].clone())
+            continue
+        }
+        let flag = if arg == "-c" { "--config" } else if arg == "-j" { "--workers" } else { arg.clone() }
+        let with_value: Vec<str> = ["--config", "--workers", "--reporter", "--timeout", "--global-timeout"]
+        if with_value.contains(flag) && i < argv.len() {
+            flag = "$flag=${argv[i]}"
+            i += 1
+        }
+        // Flags that leave every test in, and run each once.
+        let known = flag == "--forbid-only" || flag == "--fully-parallel" || flag == "--quiet"
+        for name in with_value { if flag.starts_with("$name=") { known = true } }
+        if !known { fail Doubt { reason: "`$arg` isn't a flag dejavu knows" } }
+        playwright.flags.push(flag)
+    }
+    playwright
+}
+
+/// The same flags, and the same projects and files or fewer.
+pub fn PlaywrightTest.is_part_of(mine: PlaywrightTest, suite: PlaywrightTest) -> bool {
+    std.text.join(mine.flags, "\n") == std.text.join(suite.flags, "\n") && is_narrower(mine.projects, suite.projects) && is_narrower(mine.filters, suite.filters)
+}
+
+/// Fails if the environment holds settings that can change what the tests do.
+pub fn check_playwright_settings() needs { std.sys.Env } fails { Doubt } {
+    check_node_options()?
+    for pair in std.sys.Env.vars() {
+        let ours = false
+        for start in ["PLAYWRIGHT_", "PW_", "PWTEST_", "PWDEBUG", "SELENIUM_REMOTE_"] { if pair.0.starts_with(start) { ours = true } }
+        // Where the browsers are, and what the reports look like.
+        let harmless = pair.0 == "PLAYWRIGHT_BROWSERS_PATH" || pair.0 == "PLAYWRIGHT_FORCE_TTY"
+        for start in ["PLAYWRIGHT_SKIP_BROWSER_", "PLAYWRIGHT_DOWNLOAD_", "PLAYWRIGHT_HTML_", "PLAYWRIGHT_JSON_", "PLAYWRIGHT_JUNIT_"] { if pair.0.starts_with(start) { harmless = true } }
+        if ours && !harmless { fail Doubt { reason: "${pair.0} is set, which can change what the tests do" } }
+    }
+}
+
+pub fn PlaywrightTest.environment() -> Environment needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    check_playwright_settings()?
+    Environment { language: installed_version("node")?, ..this_machine()? }
+}
+
+/// For a name such as `[desktop] cart.spec.ts › adds`. If a filter or a project means more than its
+/// plain text, this says no, and the test runs.
+pub fn PlaywrightTest.runs(playwright: PlaywrightTest, name: str) -> bool {
+    let file = name.split(" › ")[0].clone()
+    let in_projects = playwright.projects.len() == 0
+    for project in playwright.projects { if file.starts_with("[$project] ") { in_projects = true } }
+    let in_files = playwright.filters.len() == 0
+    for filter in playwright.filters { if is_plain(filter) && file.contains(filter) { in_files = true } }
+    in_projects && in_files
+}
+
+/// No character that means something else in a regular expression, except the dot.
+priv fn is_plain(filter: str) -> bool {
+    for i in 0..filter.len() {
+        let c = filter.byte(i)
+        let plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '/' || c == '-' || c == '_'
+        if !plain { return false }
+    }
+    true
+}
+
+pub fn PlaywrightTest.plan(playwright: PlaywrightTest, passed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let version = output_of(["playwright", "--version"])?.trim().replace("Version ", "")
+    if !is_known_playwright(version) { fail Doubt { reason: "dejavu doesn't know Playwright $version, only 1.65 and newer 1.x" } }
+    let folder = new_folder()?
+    write_in_folder(folder, "reporter.mjs", PLAYWRIGHT_REPORTER)?
+    let quoted: Vec<str> = []
+    for name in passed { quoted.push(json_text(name)) }
+    write_in_folder(folder, "passed.json", "[${std.text.join(quoted, ",")}]")?
+    // Without `--forbid-only`, a forgotten `test.only` would leave tests out without a word. With
+    // everything left out, Playwright would complain that there are no tests.
+    let argv: Vec<str> = ["playwright", "test", "--add-reporter=$folder/reporter.mjs", "--forbid-only", "--pass-with-no-tests"]
+    for flag in playwright.flags { if flag != "--forbid-only" { argv.push(flag.clone()) } }
+    for project in playwright.projects { argv.push("--project=$project") }
+    argv.append_cloned(playwright.filters)
+    // Only the reporter knows which tests can be left out: not half a serial group, for example.
+    Plan { commands: [argv], left_out: [], folder }
+}
+
+/// Before 1.65, a reporter can't see which tests are a serial group.
+priv fn is_known_playwright(version: str) -> bool {
+    let parts = version.split(".")
+    if parts.len() != 3 || parts[0] != "1" { return false }
+    let minor = std.num.parse_i64(parts[1]) catch { _ => 0 }
+    minor >= 65
+}

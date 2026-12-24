@@ -41,7 +41,7 @@ pub fn VitestRun.is_part_of(mine: VitestRun, suite: VitestRun) -> bool {
 }
 
 /// None at all means everything.
-priv fn is_narrower(mine: Vec<str>, suite: Vec<str>) -> bool {
+pub fn is_narrower(mine: Vec<str>, suite: Vec<str>) -> bool {
     if suite.len() == 0 { return true }
     for one in mine { if !suite.contains(one) { return false } }
     mine.len() > 0
