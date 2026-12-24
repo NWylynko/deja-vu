@@ -66,6 +66,12 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
 - **What Git ignores isn't compared either:** installed packages and builds can belong to older code. A test command should make them again from the commit first, as `e2e/run-tests` does here.
 - **The image and other installed tools are not compared,** so each project has to keep development and CI the same. The best way is one image, pinned by digest, for both. If they differ, a test that passed in one place is skipped in the other, although it might have failed there. And a test that fails in only one place stops the other too.
+- **`.dev-image` holds a project to that.** This optional file at the top of the repository has one line, the image with its digest, such as `example.com/shop-dev:1@sha256:...`. CI runs in the image it names, and whatever starts a development machine or a CI job sets the variable `DEV_IMAGE` to the image it started.
+  - **In any other image, `scripts/dejavu run` doesn't use `dejavu`:** every test runs, and nothing is looked up or saved. The same goes for every doubt: no `DEV_IMAGE`, one without a full digest, or a file that isn't exactly one such line.
+  - **The file is part of the Git tree,** so the same code then also means the same image. `check` needs no comparison: whatever was saved for this code was saved in its image.
+  - **Only the digest counts,** so both have to name the same kind. An image for several processors has one for the list and one for each of them.
+  - **A suite that never runs in the image** needs `--outside-dev-image`, before `--`. Give a suite that option always or never. Otherwise results from inside and outside the image mix under one name, and the script can't notice.
+  - **It works only through `scripts/dejavu`.** The command itself doesn't know the file, so never call `dejavu run` directly.
 
 **What makes a Playwright pass worth less than a unit test's.** The browser, a server and pictures are part of it, and not all of them are in the Git tree.
 
@@ -233,6 +239,8 @@ Otherwise, the script stops whatever is left and runs the plain test command, wh
 
 **Hanging:** tests can take an hour, so there is no limit on the whole run. The command writes the process ID of each program it starts to the file `child`. If it runs for 30 seconds while no such program is running, the script stops it and runs the plain command. The script ignores 0, 1 and its own process ID in that file, because stopping those would stop the script itself or the whole machine.
 
+**In another image** than the one `.dev-image` names, the script doesn't start the command at all (point 3).
+
 **Stopping a run:** the script first stops the tests and leaves the file `interrupted`. The command then has 15 seconds to save what passed. The script exits with 130, whatever the command says.
 
 **`dejavu check`** goes through the script too. Its answer counts only if it is exactly one of the three words, with the exit status that belongs to it. Otherwise the script answers `run`.
@@ -245,7 +253,7 @@ Otherwise, the script stops whatever is left and runs the plain test command, wh
 
 This is how we adopt Déjà vu in our own projects. The product doesn't enforce it.
 
-1. Run development and CI in the same image, pinned by digest (point 3).
+1. Run development and CI in the same image, pinned by digest in `.dev-image` (point 3).
 2. Get the full suite passing in an agent's workspace. A test that fails only there would now block good pull requests.
 3. Add the repository and a token for its agents, commit `scripts/dejavu` and a `dejavu.json` with its suites, and call the script inside the project's own test command. Change the language version in `dejavu.json` together with the one CI installs.
 4. Make pull request CI check out the branch's own commit, and run the same tests on main after each merge. clubhouse-cli runs no Go tests on main today.
