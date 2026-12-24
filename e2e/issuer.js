@@ -34,8 +34,11 @@ export async function startIssuer({ hangs = false } = {}) {
     const alg = { none: "none", "public-key-as-secret": "HS256" }[signature] ?? "RS256";
     const payload = {
       iss: url, aud: AUDIENCE, iat: now + validIn, nbf: now + validIn, exp: now + expiresIn,
-      repository_id: String(repository.githubId), repository: repository.name, event_name: "pull_request", ...claims,
+      repository_id: String(repository.githubId), repository: repository.name, event_name: "pull_request",
+      ref: "refs/pull/1/merge", head_ref: "agent/cart", ...claims,
     };
+    // In logins.json, `null` leaves a claim out.
+    for (const [name, value] of Object.entries(payload)) if (value === null) delete payload[name];
     const signed = `${encode({ alg, kid, typ: "JWT", ...header })}.${encode(payload)}`;
     const signatures = {
       none: () => Buffer.alloc(0),

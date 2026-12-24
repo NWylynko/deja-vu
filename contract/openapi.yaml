@@ -42,6 +42,18 @@ x-service-rules:
   github-event: >-
     A GitHub token whose `event_name` is `pull_request_target` is refused, because such a workflow
     can run a stranger's code with the repository's own login.
+  github-branch: >-
+    A GitHub token belongs to one branch: `head_ref` if it isn't empty, as for a pull request, and
+    otherwise the branch in `ref`. A tag has none. The `branch` of a run it saves must be exactly
+    that one, or be left out if there is none. Any other run gets 403 `forbidden`, and nothing is
+    saved. A repository token isn't tied to a branch.
+  github-branch-claims: >-
+    A GitHub token without `event_name`, `ref` or `head_ref` is refused, and so is one whose `ref`
+    is empty or names an empty branch. `head_ref` can only be empty outside a pull request.
+  github-delete-event: >-
+    A GitHub token can mark a branch as deleted only if its `event_name` is `delete`. Any other gets
+    403 `forbidden`, and nothing is marked. The token doesn't say which branch was deleted, so the
+    name isn't checked. A repository token can mark any branch.
   failed-login-limit: >-
     After 100 failed logins from one address within 60 seconds, every request from it that needs a
     login gets 429 `too_many_failed_logins`, until fewer than 100 fall within the last 60 seconds.
@@ -104,8 +116,8 @@ x-service-rules:
     A request with a field or query parameter this document doesn't define is refused with 400
     `invalid_request`. A newer command may rely on a field that an older service would overlook.
   branch-deleted: >-
-    Marking a branch as deleted always gets 204, also when it is unknown or already marked. Its
-    results still count straight afterwards.
+    Marking a branch as deleted gets 204, also when it is unknown or already marked. Its results
+    still count straight afterwards.
   never-cached: >-
     Every answer has `Cache-Control: no-store`, errors too, so that no cache can hand out an old pass
     after a newer failure. Only an answer the HTTP server gives by itself, such as to a malformed
@@ -183,6 +195,7 @@ paths:
               schema: { $ref: "#/components/schemas/SavedRun" }
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/RunIdConflict" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "429": { $ref: "#/components/responses/TooManyFailedLogins" }
@@ -231,6 +244,7 @@ paths:
           headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/TooManyFailedLogins" }
         "500": { $ref: "#/components/responses/InternalError" }
         "503": { $ref: "#/components/responses/Unavailable" }
@@ -438,6 +452,13 @@ components:
         code: { type: string, const: unauthorized }
         message: { $ref: "#/components/schemas/ErrorMessage" }
 
+    Forbidden:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: forbidden }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
     RunIdConflict:
       type: object
       required: [code, message]
@@ -492,6 +513,10 @@ components:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
         WWW-Authenticate: { required: true, schema: { type: string, const: Bearer } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Unauthorized" } } }
+    Forbidden:
+      description: The login is valid, but may not do this. Nothing was saved or marked.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Forbidden" } } }
     RunIdConflict:
       description: Another run in this repository has this ID. Nothing was saved.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }

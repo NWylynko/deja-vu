@@ -929,7 +929,7 @@
   {
     "name": "GitHub can mark an unknown branch as deleted",
     "rules": ["branch-deleted"],
-    "steps": [{"login": "github-a", "method": "DELETE", "path": "/v1/branches/never%2Fseen", "expect": {"status": 204}}]
+    "steps": [{"login": "github-delete", "method": "DELETE", "path": "/v1/branches/never%2Fseen", "expect": {"status": 204}}]
   },
   {
     "name": "Health needs no login",
