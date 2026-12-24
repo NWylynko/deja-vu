@@ -59,7 +59,7 @@ jobs:
         with:
           suites: e2e
         env:
-          DEJAVU_URL: https://dejavu.wylynko.dev
+          DEJAVU_URL: ${{ github.head_ref == 'agent/deja-12-trial-unreachable' && 'https://192.0.2.1' || 'https://dejavu.wylynko.dev' }}
           # The checkout belongs to the runner's user, and this runs as root.
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: safe.directory
@@ -77,7 +77,7 @@ jobs:
         working-directory: e2e
         shell: setpriv --reuid=node --regid=node --init-groups env HOME=/home/node bash -e {0}
         env:
-          DEJAVU_URL: https://dejavu.wylynko.dev
+          DEJAVU_URL: ${{ github.head_ref == 'agent/deja-12-trial-unreachable' && 'https://192.0.2.1' || 'https://dejavu.wylynko.dev' }}
       # The image holds the program built above, so this only shows that it also works in there. It always
       # runs: an agent can't do it in a workspace.
       # The runner's Docker starts it, in this container's network, where the tests' Postgres is.
