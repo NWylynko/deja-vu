@@ -27,7 +27,8 @@ export async function startService({ issuer: issuerOptions, settings: moreSettin
   const bin = process.env.POSTGRES_BIN ?? execFileSync("pg_config", ["--bindir"], { encoding: "utf8" }).trim();
   const postgresPort = await freePort();
   const password = randomUUID();
-  execFileSync("sh", ["-c", `echo "$1" > "$2/pw" && "$3/initdb" -D "$2/data" -U dejavu -A scram-sha-256 --pwfile="$2/pw"`, "sh", password, folder, bin]);
+  // Nothing here has to survive a power cut, and waiting for the disk took seconds in every test file.
+  execFileSync("sh", ["-c", `echo "$1" > "$2/pw" && "$3/initdb" --no-sync -D "$2/data" -U dejavu -A scram-sha-256 --pwfile="$2/pw"`, "sh", password, folder, bin]);
   const postgres = (...action) =>
     execFileSync(join(bin, "pg_ctl"), ["-D", join(folder, "data"), "-w", "-l", join(folder, "log"), ...action], { stdio: "ignore" });
   const startPostgres = () => postgres("-o", `-p ${postgresPort} -k ${folder} -c listen_addresses=127.0.0.1`, "start");

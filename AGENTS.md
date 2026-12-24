@@ -20,7 +20,7 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `action.yml` and `action/`: the GitHub action projects use. `deleted-branch/` is the small one that reports a deleted branch, and `examples/` has a workflow for each.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
 - `dev-image/`: the image agents work in, ADM's coding image with every tool the checks need. `smoke-test` runs the checks in it.
-- `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects. `vitest-4/` and `playwright-1.65/` only install an older version next to the newest; `npm ci` in `e2e/` does them all. `playwright-cases.js` holds the tests that both Playwright versions run. `run-tests` is `npm test`, `service-image.js` is `npm run test-image`, `prepare` makes what both need, and `released-dejavu` is the safety net they go through.
+- `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects. `vitest-4/` and `playwright-1.65/` only install an older version next to the newest; `npm ci` in `e2e/` does them all. `vitest-cases.js` and `playwright-cases.js` hold the tests that both versions run. `run-tests` is `npm test`, `service-image.js` is `npm run test-image`, `prepare` makes what both need, and `released-dejavu` is the safety net they go through.
 - `dejavu.json`: the suites `contract`, `e2e` (all of our end-to-end tests) and `service-image`, and `sample`, a tiny Go suite in `e2e/sample-shop/` that tries the action against the real service.
 
 Change the contract and its cases together, and before the code that relies on them.
@@ -41,7 +41,7 @@ The service and the command, on Linux x64:
 scripts/blood pkg fetch      # once: Blood and its packages, as pinned
 scripts/blood check          # types and ownership, in seconds
 scripts/build                # both programs, about two minutes the first time
-cd e2e && npm test           # about five minutes. Installs packages and builds first
+cd e2e && npm test           # about nine minutes. Installs packages and builds first
 ```
 
 - **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, Rust with cargo-nextest (CI pins both), Chromium at `/usr/bin/chromium`, and Postgres's own programs. The tests start their own Postgres and make their own keys.
@@ -69,7 +69,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 **What else always runs:** `scripts/blood check` and the build. They aren't tests.
 
 - **In a workspace,** put the `dejavu` release that `contract.yml` installs on `PATH`, and set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
-- **All of it takes about 17 minutes in a workspace with two processors,** because Node then runs one file at a time. Three at a time made a test run out of time there, so leave that to Node.
+- **All of it takes about 9 minutes in a workspace with two processors,** because two files run at a time, also in CI. The number is in `dejavu.json` and `e2e/run-tests`. Node alone would take one there, and three made a test run out of time. The tests mostly compute, so what makes them faster is less work: each start of Playwright costs a second.
 - **main, tags and releases run every test:** they never install `dejavu`.
 - **Each command makes everything again that Git ignores and its tests use,** `node_modules/` and `build/`, because `dejavu` can't see that they are old. Add to `e2e/prepare` whatever else the tests start to use. Blood checks `.blood/` against `package.lock` itself.
 - **`service-image` never counts without testing the image.** If it can't build the image, or the image can't reach the tests' network, it ends with 126, and `dejavu` records neither a pass nor a failure. Keep that for anything that can go wrong before the tests start.

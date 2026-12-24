@@ -10,7 +10,7 @@ import { root } from "./service.js";
 
 const read = (path) => readFileSync(join(root, path), "utf8");
 const all = (text, pattern) => [...text.matchAll(pattern)].map((match) => match[1]);
-const command = "node --test --test-timeout=90000";
+const command = "node --test --test-concurrency=2 --test-timeout=90000";
 
 let world;
 before(async () => { world = await startWorld(); });

@@ -15,4 +15,4 @@ done
 
 ./prepare
 # Only this command may log in to Déjà vu.
-exec ./released-dejavu run --suite e2e -- node --test --test-timeout=90000 "$@"
+exec ./released-dejavu run --suite e2e -- node --test --test-concurrency=2 --test-timeout=90000 "$@"
