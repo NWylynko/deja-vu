@@ -6,6 +6,8 @@
 /// - A `serial` group is left out only when all its tests have passed.
 /// - Setup and teardown projects always run in full when a test needs them. If one of their tests has
 ///   no pass, neither do the tests that need them.
+/// - If the process of a test died, the test wasn't judged: the machine can be to blame. So it gets no
+///   result, and neither do the tests that passed in that process.
 /// - `onConfigure` comes before any server or test starts, so what we don't know ends the run there.
 /// - Playwright blames an error in `afterAll`, or a promise that an earlier test left behind, on the
 ///   test that is running. So no pass from the file that caused it is recorded.
@@ -42,6 +44,10 @@ const isTaken = (url) => {
 const someStep = (steps, is) => steps.some((step) => is(step) || someStep(step.steps, is));
 const skipsStep = (result) => someStep(result.steps, (step) => step.annotations?.some(({ type }) => type === "skip" || type === "fixme"));
 const failsAfterAll = (result) => someStep(result.steps, (step) => step.error && step.category === "hook" && step.title.startsWith("afterAll"));
+// Playwright calls a test failed when its process died. One that was judged also got through its hooks.
+const wasJudged = (result) => result.status !== "failed" || result.steps.some((step) => step.category === "hook" && step.title === "After Hooks" && step.duration >= 0)
+  && !result.errors.some((error) => /worker process exited unexpectedly/.test(error.message));
+const isHere = (url) => URL.canParse(url) && /^(localhost|.+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1?\])$/.test(new URL(url).hostname);
 const isBefore = (a, b) => a.line < b.line || (a.line === b.line && a.column <= b.column);
 
 export default class {
@@ -75,8 +81,10 @@ export default class {
     if (!["none", "default"].includes(config.updateSnapshots)) return `updateSnapshots is \`${config.updateSnapshots}\`, which writes snapshots instead of comparing them`;
     if (config.projects.some((project) => project.ignoreSnapshots)) return "ignoreSnapshots is set, so snapshots aren't compared";
     const servers = [...internal.webServers, ...config.projects.flatMap((project) => project.webServer ?? [])];
-    const elsewhere = config.projects.map((project) => project.use.baseURL).find((url) => /^https?:/.test(url));
-    if (elsewhere && servers.length === 0 && !config.globalSetup) return `nothing in Playwright's config starts the server at ${elsewhere}, so it can run other code`;
+    const tested = config.projects.map((project) => project.use.baseURL).filter(Boolean);
+    const elsewhere = tested.find((url) => !isHere(url));
+    if (elsewhere) return `${elsewhere} is on another machine, so it can run other code`;
+    if (tested.length > 0 && servers.length === 0 && !config.globalSetup) return `nothing in Playwright's config starts the server at ${tested[0]}, so it can run other code`;
     for (const { url, port, reuseExistingServer } of servers) {
       const address = url ?? (port && `http://localhost:${port}`);
       if (reuseExistingServer && address && isTaken(address)) return `a server already runs at ${address}, and reuseExistingServer lets the tests use it, although it can run other code`;
@@ -146,6 +154,9 @@ export default class {
         if (this.leftOutFiles.has(file)) this.say({ doubt: `${nameOf(test)} failed, and a test that was left out could be the cause` });
       }
     }
+    const died = new Set(tests.flatMap((test) => test.results).filter((result) => !wasJudged(result)).map((result) => result.workerIndex));
+    // It has no number if it died between two tests. Then it can be any of them.
+    const survived = (result) => !died.has(-1) && !died.has(result.workerIndex);
     const count = countNames([...tests, ...this.leftOut]);
     for (const test of tests) {
       const name = nameOf(test);
@@ -155,7 +166,8 @@ export default class {
       const milliseconds = Math.max(0, Math.round(test.results.at(-1)?.duration ?? 0));
       const outcome = test.outcome();
       if (outcome === "unexpected") {
-        if (usable) this.say({ name, outcome: "failed", milliseconds });
+        if (!test.results.every(wasJudged)) gap("didn't end, because its process died", { failed: true });
+        else if (usable) this.say({ name, outcome: "failed", milliseconds });
         else gap("can't be told apart from other tests", { failed: true });
       } else if (outcome === "flaky") gap("passed only on a retry", { failed: this.config.failOnFlakyTests });
       else if (outcome === "skipped") gap("was skipped, or didn't run");
@@ -163,6 +175,7 @@ export default class {
       else if (result.status !== "passed") gap("failed as expected, which can have another cause");
       else if (skipsStep(result)) gap("skipped a step");
       else if (!usable) gap("can't be told apart from other tests");
+      else if (!survived(result)) gap("passed in a process that died later");
       else if (unsure.has(fileOf(test))) gap("passed, but could be the cause of another failure");
       else if (certain) this.say({ name, outcome: "passed", milliseconds });
     }

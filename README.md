@@ -51,12 +51,13 @@ Playwright 1.65 and newer 1.x need no change to your config. In `dejavu.json`, t
 **Every test runs and nothing is recorded** when a pass could mean less than it seems:
 
 - A server from your config was already running, and `reuseExistingServer` would use it. It can run other code, so stop it first.
+- `baseURL` is on another machine, such as a staging site, even in only one of the projects.
 - `baseURL` is set, but the config has no `webServer` and no `globalSetup`. Then nobody knows which code the server runs.
 - `ignoreSnapshots` is on, or `updateSnapshots` is anything but `none` or `default`.
 - A `test.only` was left behind.
 - With shards. To split the tests over several jobs, give each job a suite of its own, with a project or files instead of a shard.
 
-**What it can't see:** the browser's version, unless Playwright's own is used, and environment variables that your config reads, such as the address of another server. A build made before the tests goes unnoticed too, so let `webServer` make it: `npm run build && npm start`.
+**What it can't see:** the browser's version, unless Playwright's own is used, and environment variables that your config or tests read. A `baseURL` that a test file sets with `test.use` goes unnoticed too. So does a build made before the tests, so let `webServer` make it: `npm run build && npm start`.
 
 ## Running the service
 

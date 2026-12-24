@@ -143,19 +143,39 @@ test.describe("serial", () => { test.describe.configure({ mode: "serial" }); ${f
     assert.deepEqual([status, ...last()], [1, { "till.spec.js › blamed": "failed" }, "incomplete"], output);
   });
 
-  playwright("a process that ends, is killed, runs out of memory or hangs is never a pass", async () => {
-    const at = project({ "cart.spec.js": `${fine("early")}
-test("ends with status 0", () => { mark("ends"); process.exit(0); });
-test("is killed", () => { mark("killed"); process.kill(process.pid, "SIGKILL"); });
-test("hangs", async () => { test.setTimeout(300); mark("hangs"); await new Promise(() => {}); });
-test("runs out of memory", () => { mark("memory"); const all = []; for (;;) all.push(new Array(1000).fill({}).map(() => ({}))); });\n`, "till.spec.js": fine("opens") });
-    const { env } = await world.login();
+  playwright("a test whose process died fails the run but isn't recorded, nor is any pass from that process", async () => {
+    const at = project({
+      "a.spec.js": fine("same process"),
+      "cart.spec.js": `${fine("early")}
+test("ends with status 0", () => { mark("ends"); if (outside) process.exit(0); });
+test("is killed", () => { mark("killed"); if (outside) process.kill(process.pid, "SIGKILL"); });
+test("dies while cleaning up", () => mark("cleanup"));
+test.afterEach(({}, info) => { if (outside && info.title === "dies while cleaning up") process.kill(process.pid, "SIGKILL"); });
+test("leaves a bomb", () => { mark("bomb"); if (outside) setTimeout(() => process.exit(0), 50); });
+test("gets the bomb", async () => { mark("victim"); await new Promise((resolve) => setTimeout(resolve, 300)); });
+test("runs out of memory", () => { mark("memory"); const all = []; while (outside) all.push(new Array(1000).fill({}).map(() => ({}))); });\n`,
+      "till.spec.js": fine("opens"),
+    });
+    const { env: login, clear } = await jam(at);
     // Without this limit, running out of memory would take the whole machine's.
-    const { status, ran, output } = await run(at, { env: { ...env, NODE_OPTIONS: "--max-old-space-size=120" } });
+    const env = { ...login, NODE_OPTIONS: "--max-old-space-size=120" };
+    const { status, ran, output } = await run(at, { env });
     assert.match(output, /heap out of memory/);
-    assert.deepEqual([status, ran, ...last()], [1, ["early", "ends", "hangs", "killed", "memory", "opens"], {
-      "cart.spec.js › early": "passed", "cart.spec.js › ends with status 0": "failed", "cart.spec.js › is killed": "failed", "cart.spec.js › hangs": "failed", "cart.spec.js › runs out of memory": "failed", "till.spec.js › opens": "passed",
-    }, "complete"], output);
+    const others = ["bomb", "cleanup", "early", "ends", "killed", "memory", "same process", "victim"];
+    assert.deepEqual([status, ran, ...last()], [1, [...others, "opens"].sort(), { "till.spec.js › opens": "passed" }, "incomplete"], output);
+    assert.equal((await world.check(at, { env })).stdout, "run\n");
+    clear();
+    const next = await run(at, { env });
+    assert.deepEqual([next.status, next.ran, last()[1]], [0, others, "complete"], `no one has to ask for a re-run: ${next.output}`);
+  });
+
+  playwright("a test that hits its own time limit, or breaks in a hook, is a failure", async () => {
+    const at = project({ "cart.spec.js": `test("hangs", async () => { test.setTimeout(300); mark("hangs"); await new Promise(() => {}); });
+test.describe("hooks", () => { test.beforeEach(() => { throw new Error("boom"); }); ${fine("never starts")} });
+test.describe("groups", () => { test.beforeAll(() => { throw new Error("boom"); }); ${fine("first")} });\n` });
+    const { env } = await world.login();
+    const { status, ran, output } = await run(at, { env });
+    assert.deepEqual([status, ran, last()[0]], [1, ["hangs"], { "cart.spec.js › hangs": "failed", "cart.spec.js › hooks › never starts": "failed", "cart.spec.js › groups › first": "failed" }], output);
   });
 
   playwright("with an error outside the tests, nothing is recorded", async () => {
@@ -258,7 +278,7 @@ test("runs out of memory", () => { mark("memory"); const all = []; for (;;) all.
   });
 
   playwright("a config that makes a pass worth less runs plainly, before any test or server starts", async () => {
-    const other = createServer((request, response) => response.end("other code")).listen(0, "localhost");
+    const other = createServer((request, response) => response.end("other code")).listen(0, "localhost").unref();
     await once(other, "listening");
     const address = `http://localhost:${other.address().port}`;
     const server = `{ command: "echo server >> $MARKS && exec sleep 60", url: "${address}", reuseExistingServer: true }`;
@@ -267,6 +287,7 @@ test("runs out of memory", () => { mark("memory"); const all = []; for (;;) all.
       [`updateSnapshots: "missing"`, /updateSnapshots/],
       [`projects: [{ name: "" , ignoreSnapshots: true }]`, /ignoreSnapshots/],
       [`use: { baseURL: "${address}" }`, /nothing in Playwright's config starts the server/],
+      [`projects: [{ name: "here" }, { name: "there", testMatch: "none", use: { baseURL: "https://staging.example.com" } }], webServer: { command: "exec sleep 60" }`, /staging\.example\.com is on another machine/],
       [`webServer: ${server}`, /already runs at/],
       [`webServer: [${server}]`, /already runs at/],
     ]) {

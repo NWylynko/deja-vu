@@ -73,7 +73,8 @@ Passes never carry over to different code, so a line number is safe. A test with
 | A missing snapshot, written on the first run | Playwright fails that test. The new file also means that the code changed, so nothing is recorded, unless Git ignores it |
 | `updateSnapshots` other than `none` or `default`, and `ignoreSnapshots` | The plain command runs: a snapshot was written or skipped, not compared |
 | `reuseExistingServer`, and something already listens there | The plain command runs: that server can run other code |
-| `baseURL` without `webServer` or `globalSetup` | The plain command runs: nothing says which code is tested |
+| `baseURL` on another machine, whatever servers the config has | The plain command runs: that machine can run other code |
+| `baseURL` on this machine, without `webServer` or `globalSetup` | The plain command runs: nothing says which code is tested |
 | Shards | The plain command runs. Playwright divides what is left, so two jobs that leave out different tests could both miss one |
 | Setup projects | Point 1 |
 | The browser's version | **Not compared.** Playwright's own browser belongs to its version, which is in the lockfile. With `channel` or `executablePath`, it is another installed tool |
@@ -105,7 +106,8 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **A Vitest file that breaks while some of its tests are left out** runs again with the plain command, because our setup file could be the cause.
 - **What we don't know in Vitest,** the plain command runs: other major versions, browser mode, type checks, and coverage when something would be left out.
 - **Playwright blames a test for what another one did:** an error in `afterAll`, or a promise that an earlier test left behind. The failure is recorded, but no pass from the file that caused it.
-- **An error outside Playwright's tests,** such as in `globalTeardown`, can come from any of them, so no pass of that run is recorded. If the process of a test dies, Playwright names that test, so it counts as a failure.
+- **An error outside Playwright's tests,** such as in `globalTeardown`, can come from any of them, so no pass of that run is recorded.
+- **If the process of a Playwright test dies,** the run fails, but the test gets no result, although Playwright calls it failed. A machine without enough memory can kill a test that is fine, and a recorded failure would stop every later run. The passes of that process aren't recorded either: a test in it can have caused this, and leaving it out next time would hide that. A test that reaches its own time limit is a failure.
 - **`test.only` in Playwright:** the plain command runs, because the other tests would be missing without a word.
 - **What we don't know in Playwright,** the plain command runs: versions before 1.65 or from 2, shards, and flags such as `--grep`. With its coverage reporter, nothing is left out.
 - **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both. In Playwright, a test with a skipped step isn't recorded either, nor one that fails as expected (`test.fail`), because it can fail for another reason.
