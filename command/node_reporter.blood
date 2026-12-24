@@ -1,4 +1,4 @@
-/// The reporter that `node --test` loads. It writes one JSON object per line, for `NodeLine`.
+/// The reporter that `node --test` loads. It writes one JSON object per line, for `ReporterLine`.
 ///
 /// Node's own reports can't be taken as they are:
 /// - A file that calls `process.exit(0)` counts as passed, and its tests are missing without a word.

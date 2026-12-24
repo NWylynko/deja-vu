@@ -122,37 +122,3 @@ priv fn is_number(text: str) -> bool {
     for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
     text.len() > 0
 }
-
-@derive(std.Json)
-priv struct NodeLine {
-    name: str = "", outcome: str = "", milliseconds: u64 = 0,
-    ran: u64 = 0, gap: str = "", doubt: str = "", end: bool = false,
-    /// A file failed, whether or not one of its tests is to blame.
-    failed: bool = false,
-}
-
-pub fn finish_node(exit: std.sys.Exit, folder: str, mut report: RunReport) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let text = std.sys.Fs.read_text("$folder/report") catch { _ => "" }
-    remove_folder(folder)
-    let ended = false
-    for line in text.lines() {
-        // Only a run that was stopped leaves half a line.
-        let said = std.json.decode<NodeLine>(line) catch { std.json.Bad { .. } => break }
-        report.ran += said.ran
-        if said.gap.len() > 0 { report.gaps.push(said.gap.clone()) }
-        if said.doubt.len() > 0 { report.doubt = said.doubt.clone() }
-        if said.end { ended = true }
-        if said.failed || said.outcome == "failed" { report.broke = true }
-        if said.outcome == "passed" || said.outcome == "failed" {
-            let outcome: Outcome = if said.outcome == "passed" { .Passed } else { .Failed }
-            report.results.push(TestResult { name: said.name.clone(), outcome, milliseconds: said.milliseconds })
-        }
-    }
-    // Our own reporter can be the cause, so the plain command decides. `run` ignores a doubt after an
-    // interrupted run. A failure that the report names counts, even if the report broke after it.
-    if !ended {
-        if report.broke { report.gaps.push("Node's report has no end") } else { report.doubt = "Node's report has no end" }
-    } else if exit is .Code { code } && code != 0 && !report.broke {
-        report.doubt = "Node failed without naming a test or a file"
-    }
-}

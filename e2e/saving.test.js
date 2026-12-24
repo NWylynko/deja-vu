@@ -26,7 +26,7 @@ for (const [what, own] of [["a GitHub token", false], ["a repository token", tru
     at.git("commit", "-q", "--allow-empty", "-m", "again");
     const second = await world.run(at, { env });
     assert.deepEqual([second.status, second.ran], [0, []], second.output);
-    assert.match(second.output, /all 5 tests/);
+    assert.match(second.output, /every test of suite `unit` has passed on this code/);
   });
 }
 

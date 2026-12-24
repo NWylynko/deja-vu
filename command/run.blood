@@ -35,7 +35,7 @@ pub fn run(options: RunOptions) -> u8
         }
     }
     if job.whole_suite && !options.no_skip && answer.everything_passed() {
-        say("all ${answer.tests.len()} tests of suite `${job.at.suite}` have passed on this code, so nothing runs")
+        say("every test of suite `${job.at.suite}` has passed on this code, so nothing runs")
         return finish(Verdict { exit: 0, ran: 0, skipped: answer.tests.len() })?
     }
     let passes: Vec<str> = if options.no_skip { [] } else { answer.passes() }

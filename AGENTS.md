@@ -2,7 +2,7 @@
 
 Keep this file up to date.
 
-Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It is a small HTTP service on Postgres and a command, `dejavu`, both written in Blood, an early pre-alpha language. The service is complete, and the command knows `go test`, `node --test`, Rust through cargo-nextest, and whole commands. When in doubt, a test runs: never count a doubtful result as a pass.
+Déjà vu remembers which tests passed or failed on which code, so CI doesn't run them again. It is a small HTTP service on Postgres and a command, `dejavu`, both written in Blood, an early pre-alpha language. The service is complete, and the command knows `go test`, `node --test`, `vitest run` (Vitest 4 and 5), Rust through cargo-nextest, and whole commands. When in doubt, a test runs: never count a doubtful result as a pass.
 
 **Everything here is public:** files, commits, branches, pull requests, comments and CI logs. Never include secrets, private keys, addresses inside a private network, or anything about private projects. Use made-up names such as `example.com/shop` in examples.
 
@@ -14,13 +14,13 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `contract/check.js`: checks the contract and the cases. It is only a check, and says nothing about the language of the service or the command.
 
 - `service/`: the service, its operator's commands and its image. `http_api.blood` holds the calls, and `migrations.blood` the tables: never change a released migration, add one.
-- `command/`: the `dejavu` command. `framework.blood` says how a test framework plugs in: one file each, and never a claim that a run was complete, only reasons why it wasn't. `node_reporter.blood` holds the JavaScript that Node loads.
+- `command/`: the `dejavu` command. `framework.blood` says how a test framework plugs in: one file each, and never a claim that a run was complete, only reasons why it wasn't. `node_reporter.blood` and `vitest_reporter.blood` hold the JavaScript that Node and Vitest load, and `reporter_lines.blood` reads what they write.
 - `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
 - `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
 - `action.yml` and `action/`: the GitHub action projects use. `deleted-branch/` is the small one that reports a deleted branch, and `examples/` has a workflow for each.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
 - `dev-image/`: the image agents work in, ADM's coding image with every tool the checks need. `smoke-test` runs the checks in it.
-- `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects.
+- `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects. `vitest-4/` only installs Vitest 4 next to 5; `npm ci` in `e2e/` does both.
 
 Change the contract and its cases together, and before the code that relies on them.
 

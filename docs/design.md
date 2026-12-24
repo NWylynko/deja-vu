@@ -14,11 +14,13 @@ It is a small HTTP service on Postgres and one command-line tool, both written i
 | `cargo test` 1.100.1 | Text only; stable Rust refuses JSON | `--exact --skip`, which hits that name in every test binary | Compiling |
 | cargo-nextest 0.9.154 | JUnit file | Filter by binary and test | Compiling |
 | `node --test` 24.18.0 | Custom reporter | `--test-rerun-failures`, a file of passed tests | Loading files, top-level hooks |
-| Vitest 5.1.2 | Custom reporter | `--exclude` for whole files, `ctx.skip()` in a setup file for single tests | Loading files, `beforeAll` |
+| Vitest 5.1.2 and 4.1.12 | Custom reporter | The same reporter: whole files aren't loaded, and a setup file it adds skips single tests with `ctx.skip()` | `beforeAll`, `afterEach` and loading, in files with a test left to run |
 | Playwright 1.66.1 | JSON reporter | `--test-list-invert`, a file of names | `globalSetup`, `webServer` |
 
 - **Rust needs cargo-nextest,** which runs each test in its own process. All 226 Rust tests in agentic-dev-machines (ADM) pass under it. It leaves out doc tests, so `cargo test --doc` always runs those. For a suite `cargo test`, `dejavu` runs both.
-- **Vitest needs one line in the repository's config,** because a setup file can't be given on the command line.
+- **Vitest needs nothing in the repository's config.** It has no flag for a setup file, but a reporter can add one before Vitest reads any test. We don't use `--exclude`: it takes patterns, so a file called `[id].test.ts` could leave out another one.
+- **The suite's command must start with `vitest run`,** as in a package script. Behind `npx` or `pnpm exec` it counts as one result.
+- **With `dejavu`, Vitest uses its default reporter,** and the one for GitHub there. The reporters in the project's config don't run.
 - **Playwright `serial` groups** are skipped whole or not at all: skipping the first test broke the second.
 
 ## 2. A test's identity
@@ -29,6 +31,7 @@ It is a small HTTP service on Postgres and one command-line tool, both written i
 - **Rust:** test binary and test path.
 - **Node:** file, line, column and a counter for loops, which is Node's own key, then the readable name. As in Go, a test at the top of a file or a `describe` there counts with everything inside it. Tests that come from another file, such as a shared helper, can't be told apart safely, so they always run.
 - **Vitest and Playwright:** project, file and full title, which includes parameters.
+- **A whole Vitest file** also gets a pass, such as `cart.test.ts (3 tests)`, once all its tests have passed. A skipped test has no result, so the names of the others can't say that the file needn't load. This pass counts only while that many of its tests have passed.
 
 Passes never carry over to different code, so a line number is safe. A test with no recorded pass runs, and so do two tests that share a name.
 
@@ -77,8 +80,11 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **A package that breaks without naming a test** records none of its tests, not even the passes. Any of them could be the cause, and leaving it out next time would hide the problem.
 - **A Node test file counts only if it reached its end.** After `process.exit(0)`, Node calls the whole file passed and leaves out its tests without a word. Nothing of that file is recorded, and the suite isn't complete. The same goes for a file without any `node:test` tests. A Rust test that ends its process is noticed too.
 - **If Node leaves out the wrong test,** because a loop makes other tests than before, everything runs again and nothing is recorded.
-- **If our own report breaks,** or Node or cargo-nextest fails without saying which test or file is to blame, the plain command runs and decides, and nothing is recorded. A failure that the report names counts without a second run.
-- **An interrupted run** saves the Node files that had ended. For Rust it saves nothing, because nextest writes its report at the very end.
+- **If our own report breaks,** says something else than the exit status, or Node, Vitest or cargo-nextest fails without saying which test or file is to blame, the plain command runs and decides, and nothing is recorded. A failure that the report names counts without a second run.
+- **An interrupted run** saves the Node files that had ended. For Rust and Vitest it saves nothing, because their reports are written at the very end.
+- **An error outside Vitest's tests,** such as a promise nobody waited for or a process that died, can come from any file. Vitest even calls that file passed. So no pass of that run is recorded.
+- **A Vitest file that breaks while some of its tests are left out** runs again with the plain command, because our setup file could be the cause.
+- **What we don't know in Vitest,** the plain command runs: other major versions, browser mode, type checks, and coverage when something would be left out.
 - **Skipped, to-do, or passed only after a retry:** not recorded, so the test runs. Go passes a test whose subtest was skipped, and Node's rerun file lists skipped tests as passed, so Déjà vu checks for both.
 
 ## 5. HTTP API and tables
@@ -134,7 +140,7 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
 - A command it doesn't know, such as a linter, is recorded as one result, unless it couldn't start or was stopped (exit status 126 and up). Vulnerability audits stay outside it, because their answer changes without the code changing.
 - `dejavu check --suites unit,lint` lets a job stop before installing anything. It takes the language version from `dejavu.json` and prints one word: `passed`, `run` or `failed`. Only `failed` has an exit status other than 0. When in doubt it says `run`.
 - `dejavu run --no-skip` runs everything, for releases. Its results replace older ones, as with `--rerun`.
-- `dejavu status` lists what passed, failed or is missing. To name missing Go or Rust tests it has to compile them. Node can't name its tests without running them.
+- `dejavu status` lists what passed, failed or is missing. To name missing Go or Rust tests it has to compile them. Node can't name its tests without running them, nor Vitest without loading their files.
 - **When the whole suite has passed,** `dejavu run` ends at once, without compiling.
 
 The service and the command talk over the HTTP API. The "SDKs" are the small reporter files some frameworks need, each written in its framework's own language.
@@ -222,4 +228,5 @@ This is how we adopt Déjà vu in our own projects. The product doesn't enforce 
 - The deleted-branch workflow in our own repositories, because it only runs once it is on `main`. In public repositories that delete branches automatically, the same kind of workflow started 4 to 18 seconds after a merge. A merge that a workflow makes with its own `GITHUB_TOKEN` starts none, so those results go after 30 days.
 - Go's shared cache on a real GitHub runner, or with `-race`.
 - macOS, Windows, ARM, Playwright with a real browser, and the real Postgres cluster.
+- `test.only` in Vitest: a file with nothing else passes in a workspace, and is then skipped in CI, where Vitest refuses `only`.
 - Whether clubhouse-cli's full tests pass in agents' workspaces. In mine, two of its 49 Go packages had one failing test each.

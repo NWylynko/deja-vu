@@ -1,0 +1,93 @@
+/// `vitest run`: which tests to leave out, and what the rest did. Our reporter does both, so a project
+/// needs nothing in its config.
+namespace dejavu
+
+pub struct VitestRun {
+    flags: Vec<str>,
+    projects: Vec<str> = [],
+    /// Parts of file names, as Vitest matches them.
+    filters: Vec<str> = [],
+}
+
+/// Reads the flags we understand. All are written as `--name=value`, however they were typed.
+pub fn VitestRun.parse(argv: Vec<str>) -> VitestRun fails { Doubt } {
+    let vitest = VitestRun { flags: [] }
+    let i: u64 = 2
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            vitest.filters.push(arg)
+            continue
+        }
+        let flag = arg.clone()
+        let with_value: Vec<str> = ["--config", "--project", "--maxWorkers", "--pool", "--testTimeout", "--hookTimeout"]
+        if with_value.contains(flag) && i < argv.len() {
+            flag = "$flag=${argv[i]}"
+            i += 1
+        }
+        // Flags that leave every test in, and run each once.
+        let known = flag == "--no-file-parallelism"
+        for name in with_value { if flag.starts_with("$name=") { known = true } }
+        if !known { fail Doubt { reason: "`$arg` isn't a flag dejavu knows" } }
+        if flag.starts_with("--project=") { vitest.projects.push(flag[10..].clone()) } else { vitest.flags.push(flag) }
+    }
+    vitest
+}
+
+/// The same flags, and the same projects and files or fewer.
+pub fn VitestRun.is_part_of(mine: VitestRun, suite: VitestRun) -> bool {
+    std.text.join(mine.flags, "\n") == std.text.join(suite.flags, "\n") && is_narrower(mine.projects, suite.projects) && is_narrower(mine.filters, suite.filters)
+}
+
+/// None at all means everything.
+priv fn is_narrower(mine: Vec<str>, suite: Vec<str>) -> bool {
+    if suite.len() == 0 { return true }
+    for one in mine { if !suite.contains(one) { return false } }
+    mine.len() > 0
+}
+
+/// Fails if the environment holds settings that can change what the tests do.
+pub fn check_vitest_settings() needs { std.sys.Env } fails { Doubt } {
+    check_node_options()?
+    for pair in std.sys.Env.vars() {
+        if pair.0.starts_with("VITEST_") && pair.0 != "VITEST_MAX_WORKERS" { fail Doubt { reason: "${pair.0} is set, which can change what the tests do" } }
+    }
+}
+
+pub fn VitestRun.environment() -> Environment needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    check_vitest_settings()?
+    Environment { language: installed_version("node")?, ..this_machine()? }
+}
+
+/// For a name such as `|unit| src/cart.test.ts > adds`. If a filter means more than its plain text,
+/// this says no, and the test runs.
+pub fn VitestRun.runs(vitest: VitestRun, name: str) -> bool {
+    let file = name.split(" > ")[0].clone()
+    let in_projects = vitest.projects.len() == 0
+    for project in vitest.projects { if file.starts_with("|$project| ") { in_projects = true } }
+    let in_files = vitest.filters.len() == 0
+    for filter in vitest.filters { if file.contains(filter) { in_files = true } }
+    in_projects && in_files
+}
+
+pub fn VitestRun.plan(vitest: VitestRun, passed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let folder = new_folder()?
+    write_in_folder(folder, "reporter.mjs", VITEST_REPORTER)?
+    let quoted: Vec<str> = []
+    let left_out: Vec<str> = []
+    for name in passed {
+        if !vitest.runs(name) { continue }
+        quoted.push(json_text(name))
+        // The others are files whose tests have all passed.
+        if name.contains(" > ") { left_out.push(name.clone()) }
+    }
+    write_in_folder(folder, "passed.json", "[${std.text.join(quoted, ",")}]")?
+    let argv: Vec<str> = ["vitest", "run", "--reporter=default", "--reporter=$folder/reporter.mjs"]
+    // Vitest's own choice, which naming a reporter turns off.
+    if in_github() { argv.push("--reporter=github-actions") }
+    argv.append_cloned(vitest.flags)
+    for project in vitest.projects { argv.push("--project=$project") }
+    argv.append_cloned(vitest.filters)
+    Plan { commands: [argv], left_out, folder }
+}
