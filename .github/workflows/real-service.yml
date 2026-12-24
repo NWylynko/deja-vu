@@ -32,7 +32,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: NWylynko/deja-vu@fac8352445dcb3257d9363d971716fc9e19c8f6d # main on 2026-12-24
+      - uses: NWylynko/deja-vu@57ee9193b2e4f3e8a36d361ea7560b70bd98ceef # main on 2026-12-24, installs dejavu 0.3.0
         id: dejavu
         with:
           suites: sample
