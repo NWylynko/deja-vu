@@ -1,4 +1,5 @@
-// Rules about time, each with its own service, side by side.
+// Rules about time, each with its own service, side by side. One of them only waits, for a minute. Node goes by the
+// names of the files, and this one comes early, so that others run next to it instead of after it.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
