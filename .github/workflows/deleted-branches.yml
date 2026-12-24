@@ -14,4 +14,4 @@ jobs:
     permissions:
       id-token: write # Déjà vu's login. No secret is needed.
     steps:
-      - uses: NWylynko/deja-vu/deleted-branch@fac8352445dcb3257d9363d971716fc9e19c8f6d # main on 2026-12-24
+      - uses: NWylynko/deja-vu/deleted-branch@57ee9193b2e4f3e8a36d361ea7560b70bd98ceef # main on 2026-12-24
