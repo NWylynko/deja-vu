@@ -28,3 +28,12 @@ test("the dev image has the releases of its tools that the workflows use", () =>
     assert.deepEqual([...new Set(used)], [version], tool);
   }
 });
+
+test("every workflow that uses the dev image names the same one, and none installs a Node of its own", () => {
+  const workflows = readdirSync(join(root, ".github/workflows")).map((name) => read(`.github/workflows/${name}`)).join("\n");
+  const named = all(workflows, /^ *image: *(ghcr\.io\/nwylynko\/deja-vu-dev-image\S*)/gm);
+  assert.ok(named.length >= 2, "contract.yml and release.yml name it");
+  assert.equal(new Set(named).size, 1, named.join("\n"));
+  assert.match(named[0], /@sha256:[0-9a-f]{64}$/);
+  assert.doesNotMatch(workflows, /actions\/setup-node@/);
+});

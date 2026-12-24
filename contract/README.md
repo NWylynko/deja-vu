@@ -7,8 +7,7 @@
 
 ```sh
 cd contract
-npm ci
-npm run check
+npm run check   # installs its packages first
 ```
 
 To add a rule, add it to `x-service-rules` with at least one case. If no request can show it, add it to `x-other-rules` and say why.

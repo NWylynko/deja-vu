@@ -9,93 +9,98 @@ on:
 permissions:
   contents: read
 
+# Both jobs with tests run in the image that agents work in, so they install no tools. By digest, so that nothing
+# published later changes what runs here. "The dev image" in AGENTS.md says who updates it.
+#
+# A pull request leaves out the tests that Déjà vu knows have passed on its commit. main runs them all,
+# because it publishes what they tested. See "Déjà vu on its own tests" in AGENTS.md.
 jobs:
   # `contract` is meant to be a required check. Renaming it blocks every PR.
   contract:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    defaults:
-      run:
-        working-directory: contract
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-
-  # Builds the service and the command with the pinned Blood release, then tests both from outside.
-  # In the image that agents work in, so it installs no tools. By digest, so that nothing published
-  # later changes what runs here. "The dev image" in AGENTS.md says who updates it.
-  #
-  # A pull request leaves out the end-to-end tests that Déjà vu knows have passed on its commit. main
-  # runs them all, because it publishes what they tested. See "Déjà vu on its own tests" in AGENTS.md.
-  service-and-command:
     runs-on: ubuntu-24.04
-    container:
+    container: &dev-image
       image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4b7ec3004c8c@sha256:b93e8c22bba402b3284c5d37ccc2dd143e98feeb67ea8a0bc3218df179a588d3
       options: --init # stops what a test leaves behind, as in a workspace
-    timeout-minutes: 20
-    permissions:
+    timeout-minutes: 10
+    permissions: &with-login
       contents: read
-      id-token: write # Déjà vu's login. No other job here has it.
-    # GitHub gives that login to every step, so it is taken away here. Only `npm test` keeps it.
-    defaults:
+      id-token: write # Déjà vu's login. Only the two jobs that ask it have this.
+    # GitHub gives that login to every step, so it is taken away here. Only the steps that run a suite
+    # through `dejavu` keep it.
+    defaults: &without-login
       run:
         shell: setpriv --reuid=node --regid=node --init-groups env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN HOME=/home/node bash -e {0}
     steps:
       # A pull request's own commit, which its agent tested, instead of a trial merge with main.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       # Installs a released `dejavu`, never the one built here, and fails at once if a test already failed
-      # on this commit. After any other answer, or none, the job goes on. Without it, `npm test` runs all.
+      # on this commit. After any other answer, or none, the job goes on. Without it, every test runs.
       - uses: NWylynko/deja-vu@57ee9193b2e4f3e8a36d361ea7560b70bd98ceef # main on 2026-12-24, installs dejavu 0.3.0
         if: github.event_name == 'pull_request'
         with:
-          suites: e2e
-        env:
+          suites: contract
+        env: &ask
           DEJAVU_URL: https://dejavu.wylynko.dev
           # The checkout belongs to the runner's user, and this runs as root.
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: safe.directory
           GIT_CONFIG_VALUE_0: "*"
       # GitHub runs a container's actions as root. A workspace's user is node, who owns these folders.
-      - run: |
+      - &as-in-a-workspace
+        run: |
           if dejavu=$(command -v dejavu); then chown -R node:node "$(dirname "$dejavu")"; fi
           install -d /workspace
           chown -R node:node . /workspace /var/lib/adm-node-cache /var/lib/adm-scratch
         shell: env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash -e {0}
-      - run: scripts/blood check
-      # Builds both programs, then runs what hasn't passed on this commit. The build, `npm ci` and the
-      # tests don't get the login: e2e/run-tests and e2e/released-dejavu take it away.
-      - run: npm test
-        working-directory: e2e
-        shell: setpriv --reuid=node --regid=node --init-groups env HOME=/home/node bash -e {0}
+      # `npm ci` and the check don't get the login: contract/run-check and e2e/released-dejavu take it away.
+      - run: npm run check
+        working-directory: contract
+        shell: &with-login-as-node setpriv --reuid=node --regid=node --init-groups env HOME=/home/node bash -e {0}
         env:
           DEJAVU_URL: https://dejavu.wylynko.dev
-      # The image holds the program built above, so this only shows that it also works in there. It always
-      # runs: an agent can't do it in a workspace.
-      # The runner's Docker starts it, in this container's network, where the tests' Postgres is.
-      - name: Test the service's image
-        shell: env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash -e {0}
+
+  # Builds the service and the command with the pinned Blood release, then tests both from outside.
+  service-and-command:
+    runs-on: ubuntu-24.04
+    container: *dev-image
+    timeout-minutes: 20
+    permissions: *with-login
+    defaults: *without-login
+    steps:
+      - *checkout
+      - uses: NWylynko/deja-vu@57ee9193b2e4f3e8a36d361ea7560b70bd98ceef # main on 2026-12-24, installs dejavu 0.3.0
+        if: github.event_name == 'pull_request'
+        with:
+          suites: e2e,service-image
+        env: *ask
+      - *as-in-a-workspace
+      - run: scripts/blood check
+      # Builds both programs, then runs what hasn't passed on this commit. The build, `npm ci` and the
+      # tests don't get the login: e2e/prepare and e2e/released-dejavu take it away.
+      - run: npm test
         working-directory: e2e
+        shell: *with-login-as-node
         env:
-          DEJAVU_SERVICE_IMAGE: deja-vu-service
-          DEJAVU_SERVICE_NETWORK: container:${{ job.container.id }}
-        run: |
-          docker build -f ../service/Dockerfile -t "$DEJAVU_SERVICE_IMAGE" ../build
-          setpriv --reuid=node --regid=node --groups="$(stat -c %g /var/run/docker.sock)" \
-            env HOME=/home/node node --test --test-timeout=90000 contract.test.js
+          DEJAVU_URL: https://dejavu.wylynko.dev
+      # Before the next step, which builds again: `service-image` publishes the program that was tested above.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x64
           path: build/
           retention-days: 7
+      # Builds the image and plays the contract's cases against it, if that hasn't
+      # passed on this commit. A workspace can't, so the pass always comes from here.
+      # The runner's Docker starts it, in this container's network, where the tests' Postgres is.
+      - run: setpriv --reuid=node --regid=node --groups="$(stat -c %g /var/run/docker.sock)" npm run test-image
+        working-directory: e2e
+        shell: env HOME=/home/node bash -e {0}
+        env:
+          DEJAVU_URL: https://dejavu.wylynko.dev
+          SERVICE_IMAGE_NETWORK: container:${{ job.container.id }}
 
   # Publishes the image, with the exact program the job above tested. Only from main.
   service-image:
