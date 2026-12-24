@@ -33,7 +33,7 @@ jobs:
   service-and-command:
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4158f006a953@sha256:9ebf90f7e48a8c3b4857a45fbbcf759620779693a6827b6e1233d4b21c47efe5
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4b7ec3004c8c@sha256:b93e8c22bba402b3284c5d37ccc2dd143e98feeb67ea8a0bc3218df179a588d3
       options: --init # stops what a test leaves behind, as in a workspace
     timeout-minutes: 20
     defaults:
