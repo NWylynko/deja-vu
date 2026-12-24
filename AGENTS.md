@@ -41,7 +41,7 @@ The service and the command, on Linux x64:
 scripts/blood pkg fetch      # once: Blood and its packages, as pinned
 scripts/blood check          # types and ownership, in seconds
 scripts/build                # both programs, about two minutes the first time
-cd e2e && npm test           # about eight minutes. Installs packages and builds first
+cd e2e && npm test           # about nine minutes. Installs packages and builds first
 ```
 
 - **They need** Clang 16 or newer, OpenSSL's headers (`libssl-dev`), curl, Go 1.27, Rust with cargo-nextest (CI pins both), Chromium at `/usr/bin/chromium`, and Postgres's own programs. The tests start their own Postgres and make their own keys.
@@ -69,7 +69,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 **What else always runs:** `scripts/blood check` and the build. They aren't tests.
 
 - **In a workspace,** put the `dejavu` release that `contract.yml` installs on `PATH`, and set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
-- **All of it takes about 8 minutes in a workspace with two processors,** because two files run at a time, also in CI. The number is in `dejavu.json` and `e2e/run-tests`. Node alone would take one there, and three made a test run out of time. The tests mostly compute, so what makes them faster is less work: each start of Playwright costs a second.
+- **All of it takes about 9 minutes in a workspace with two processors,** because two files run at a time, also in CI. The number is in `dejavu.json` and `e2e/run-tests`. Node alone would take one there, and three made a test run out of time. The tests mostly compute, so what makes them faster is less work: each start of Playwright costs a second.
 - **main, tags and releases run every test:** they never install `dejavu`.
 - **Each command makes everything again that Git ignores and its tests use,** `node_modules/` and `build/`, because `dejavu` can't see that they are old. Add to `e2e/prepare` whatever else the tests start to use. Blood checks `.blood/` against `package.lock` itself.
 - **`service-image` never counts without testing the image.** If it can't build the image, or the image can't reach the tests' network, it ends with 126, and `dejavu` records neither a pass nor a failure. Keep that for anything that can go wrong before the tests start.
