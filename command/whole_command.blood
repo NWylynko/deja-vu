@@ -12,7 +12,14 @@ pub fn WholeCommand.name(command: WholeCommand) -> str {
 
 pub fn WholeCommand.plan(command: WholeCommand, passed: Vec<str>) -> Plan {
     if passed.contains(command.name()) { return Plan { commands: [], left_out: [command.name()] } }
-    Plan { commands: [command.argv.clone()], left_out: [] }
+    let argv = command.argv.clone()
+    // With `one_result`. Its name stays the command as the project wrote it.
+    if argv.len() >= 2 && argv[0] == "go" && argv[1] == "test" {
+        let flags = argv.slice(2, argv.len())
+        argv = past_go_cache(["go", "test"], flags)
+        argv.append_cloned(flags)
+    }
+    Plan { commands: [argv], left_out: [] }
 }
 
 pub fn WholeCommand.finish(command: WholeCommand, exit: std.sys.Exit, milliseconds: u64, mut report: RunReport) {
