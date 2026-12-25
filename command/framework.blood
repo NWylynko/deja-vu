@@ -123,13 +123,37 @@ pub fn Framework.runs(framework: Framework, name: str) -> bool {
     }
 }
 
+/// The passes that shared no process with a failed test. One that did can be the cause of the failure:
+/// left out, it would let the failed test pass.
+pub fn Framework.apart_from(framework: Framework, passed: Vec<str>, failed: Vec<str>) -> Vec<str> {
+    let doubted: Set<str> = Set.new()
+    for name in failed { doubted.insert(framework.process_of(name)) }
+    let apart: Vec<str> = []
+    for name in passed { if !doubted.contains(framework.process_of(name)) { apart.push(name.clone()) } }
+    apart
+}
+
+/// The same text for all tests that can share a process.
+priv fn Framework.process_of(framework: Framework, name: str) -> str {
+    match framework {
+        .Go { .. } => package_of(name),
+        .Node { .. } => file_of_node_test(name),
+        // The reporter does the rest: with `isolate: false`, files share one too.
+        .Vitest { .. } => name.split(" > ")[0].clone(),
+        .Playwright { .. } => project_of(name),
+        .Rust { .. } => name.clone(),
+        .Whole { .. } => name.clone(),
+    }
+}
+
 /// Only for a run that is going to be recorded, so nothing in it may come from a cache of the framework.
-pub fn Framework.plan(framework: Framework, passed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+/// `failed` is what a run again on purpose has to repeat.
+pub fn Framework.plan(framework: Framework, passed: Vec<str>, failed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
     match framework {
         .Go { go } => go.plan(passed),
         .Node { node } => node.plan(passed)?,
         .Rust { rust } => rust.plan(passed)?,
-        .Vitest { vitest } => vitest.plan(passed)?,
+        .Vitest { vitest } => vitest.plan(passed, failed)?,
         .Playwright { playwright } => playwright.plan(passed)?,
         .Whole { command } => command.plan(passed),
     }

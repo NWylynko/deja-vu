@@ -259,7 +259,7 @@ pub fn GoTest.finish(go: GoTest, mut report: RunReport) -> str {
     left
 }
 
-priv fn package_of(name: str) -> str { name.split(" ")[0].clone() }
+pub fn package_of(name: str) -> str { name.split(" ")[0].clone() }
 
 priv fn text_field(event: std.json.Value, name: str) -> str {
     if event.get_view(name) is .Some(value) { return value.as_str() ?? "" }

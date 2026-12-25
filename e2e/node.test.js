@@ -44,8 +44,8 @@ test("Node: passes are saved by file, place and title, and the next run runs not
   assert.deepEqual([everything.status, everything.ran.length], [0, 6], everything.output);
 });
 
-test("Node: what passed is left out with its hooks, a failure stops the next run, and --rerun runs only that", async () => {
-  const at = project({ "cart.test.mjs": `${cart}describe("shipping", () => { before(() => mark("setup")); it("sends", () => { mark("sends"); if (outside) throw new Error("no van"); }); it("tracks", () => mark("tracks")); });\n` });
+test("Node: what passed is left out with its hooks, a failure stops the next run, and --rerun runs only its file", async () => {
+  const at = project({ "cart.test.mjs": `describe("shipping", () => { before(() => mark("setup")); it("sends", () => { mark("sends"); if (outside) throw new Error("no van"); }); it("tracks", () => mark("tracks")); });\ntest("weighs", () => mark("weighs"));\n`, "till.test.mjs": cart });
   const { env: login } = await world.login();
   const env = { ...login, OUTSIDE: `${at.path}.outside` };
   writeFileSync(env.OUTSIDE, "");
@@ -56,14 +56,23 @@ test("Node: what passed is left out with its hooks, a failure stops the next run
   assert.deepEqual([stopped.status, stopped.ran], [1, []], stopped.output);
   assert.match(stopped.output, /shipping already failed/);
   const failing = await run(at, { env, options: ["--rerun"] });
-  assert.deepEqual([failing.status, failing.ran], [1, ["sends", "setup", "tracks"]], "a rerun that fails again still fails");
+  assert.deepEqual([failing.status, failing.ran], [1, ["sends", "setup", "tracks", "weighs"]], "a rerun that fails again still fails");
   rmSync(env.OUTSIDE);
   const rerun = await run(at, { env, options: ["--rerun"] });
-  assert.deepEqual([rerun.status, rerun.ran], [0, ["sends", "setup", "tracks"]], rerun.output);
+  assert.deepEqual([rerun.status, rerun.ran], [0, ["sends", "setup", "tracks", "weighs"]], rerun.output);
   assert.match(rerun.output, /leaving out 3 tests/);
   // Node reports the three it left out as passed too. They didn't run, so they aren't results.
-  assert.deepEqual([titles(world.saved.at(-1)), world.saved.at(-1).completion], [{ "cart.test.mjs shipping": "passed" }, "complete"]);
+  assert.deepEqual([titles(world.saved.at(-1)), world.saved.at(-1).completion], [{ "cart.test.mjs shipping": "passed", "cart.test.mjs weighs": "passed" }, "complete"]);
   assert.equal((await world.check(at, { env })).stdout, "passed\n");
+});
+
+test("Node: a rerun doesn't leave out a passed test that breaks a later one in its file", async () => {
+  const at = project({ "cart.test.mjs": `let used = false;\ntest("adds", () => { mark("adds"); used = true; });\ntest("pays", () => { mark("pays"); if (used) throw new Error("already used"); });\n`, "till.test.mjs": `test("opens", () => mark("opens"));\n` });
+  const { env } = await world.login();
+  assert.deepEqual((await run(at, { env })).ran, ["adds", "opens", "pays"]);
+  const rerun = await run(at, { env, options: ["--rerun"] });
+  assert.deepEqual([rerun.status, rerun.ran], [1, ["adds", "pays"]], rerun.output);
+  assert.equal((await world.check(at, { env })).stdout, "failed\n");
 });
 
 test("Node: tests made in a loop share a line, and only the ones that passed are left out", async () => {
@@ -74,7 +83,7 @@ test("Node: tests made in a loop share a line, and only the ones that passed are
   assert.equal((await run(at, { env })).status, 1);
   const [one, two, three, four] = ["", ":(1)", ":(2)", ":(3)"].map((counter, i) => `cart.test.mjs:5:31${counter} size ${i + 1}`);
   assert.deepEqual(outcomes(world.saved.at(-1)), { [one]: "passed", [two]: "failed", [three]: "passed", [four]: "failed" });
-  const again = await run(at, { env, options: ["--rerun"] });
+  const again = await run(at, { env: { ...env, ...await world.passesOf(world.saved.at(-1)) } });
   assert.deepEqual([again.status, again.ran], [1, ["size 2", "size 4"]], again.output);
 });
 

@@ -119,7 +119,10 @@ Passes never carry over to different code, so a line number is safe. A test with
   | A command as one result | | An exit status from 126 on isn't recorded. With a lower one, we can't tell |
 
 - **Both a pass and a failure:** the failure stands, whichever came first, until someone runs the commit again on purpose.
-- **Running a commit again** is for failures that weren't the code's fault. In CI, use GitHub's "Re-run jobs" button: `dejavu` sees a run attempt above 1. In a workspace, use `dejavu run --rerun`. Both run the failed tests again and still skip the passes, and the new result replaces the old ones. An empty commit doesn't help: the code is the same.
+- **Running a commit again** is for failures that weren't the code's fault. In CI, use GitHub's "Re-run jobs" button: `dejavu` sees a run attempt above 1. In a workspace, use `dejavu run --rerun`. Both run the failed tests again, and the new result replaces the old ones. An empty commit doesn't help: the code is the same.
+  - **What can share a process with a failed test runs again too,** also if it passed. It can be the cause of the failure, by a variable it left behind for example. Left out, it would let the failed test pass, although a full run always fails.
+  - **That is** a package in Go, a file in Node and Vitest, every file with `isolate: false` in Vitest, and a project in Playwright, which runs one file after another in the same process. In Rust each test has a process of its own.
+  - **All other passes are still left out.** Tests can also break each other through a database or a server they share. A rerun doesn't notice that.
 - **Interrupted:** only passes are saved, since stopping a run can cause failures. The rest run next time. A run that breaks without naming a test, such as a compile error, records no failure.
 - **A package that breaks without naming a test** records none of its tests, not even the passes. Any of them could be the cause, and leaving it out next time would hide the problem.
 - **A Node test file counts only if it reached its end.** After `process.exit(0)`, Node calls the whole file passed and leaves out its tests without a word. Nothing of that file is recorded, and the suite isn't complete. The same goes for a file without any `node:test` tests. A Rust test that ends its process is noticed too.

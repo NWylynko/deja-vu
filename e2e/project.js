@@ -103,6 +103,12 @@ export async function startWorld() {
       const id = await this.record(at, repository, outcomes, more);
       return { id, repository, env };
     },
+    /** A new repository that knows only the passes of a saved run. */
+    async passesOf(run) {
+      const { repository, env } = await this.login();
+      await service.saveRun(repository, { ...run, id: randomUUID(), completion: "incomplete", results: run.results.filter(({ outcome }) => outcome === "passed") });
+      return env;
+    },
     async record(at, repository, outcomes, more = {}) {
       const id = randomUUID();
       await service.saveRun(repository, {

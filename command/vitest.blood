@@ -71,9 +71,12 @@ pub fn VitestRun.runs(vitest: VitestRun, name: str) -> bool {
     in_projects && in_files
 }
 
-pub fn VitestRun.plan(vitest: VitestRun, passed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+pub fn VitestRun.plan(vitest: VitestRun, passed: Vec<str>, failed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
     let folder = new_folder()?
     write_in_folder(folder, "reporter.mjs", VITEST_REPORTER)?
+    let failures: Vec<str> = []
+    for name in failed { failures.push(json_text(name)) }
+    write_in_folder(folder, "failed.json", "[${std.text.join(failures, ",")}]")?
     let quoted: Vec<str> = []
     let left_out: Vec<str> = []
     for name in passed {
