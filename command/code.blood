@@ -22,14 +22,39 @@ pub fn committed_code() -> Code needs { std.sys.Process, std.sys.Env, std.sys.Fs
     if changes.len() > 0 {
         fail Doubt { reason: "there are files that aren't committed (`${changes[0].trim()}`). Commit first, and the results will count" }
     }
-    // `git status` says nothing about files it was told to assume unchanged (lowercase) or to leave out (S).
+    // Git also ignores files by rules that aren't committed, in .git/info/exclude or this user's settings.
     // `:/` means the whole repository, whatever folder we are in.
-    for line in output_of(["git", "ls-files", "-v", "--recurse-submodules", ":/"])?.lines() {
-        if !line.starts_with("H ") { fail Doubt { reason: "Git was told not to look at `${line[2..]}`, so it may not be as committed" } }
+    let ignored_here = output_of(["git", "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory", "--no-empty-directory", ":/"])?.lines()
+    if ignored_here.len() > 0 {
+        fail Doubt { reason: "only this machine ignores `${ignored_here[0]}`. Commit it, or add it to the project's .gitignore" }
     }
+    let links: Vec<str> = []
+    // Each entry is like `H 100644 <hash> 0<tab><path>`.
+    for entry in output_of(["git", "ls-files", "-v", "-s", "-z", "--full-name", "--recurse-submodules", ":/"])?.split("\0") {
+        if entry.len() == 0 { continue }
+        let path = entry[entry.split("\t")[0].len() + 1..].clone()
+        // `git status` says nothing about files it was told to assume unchanged (lowercase) or to leave out (S).
+        if !entry.starts_with("H ") { fail Doubt { reason: "Git was told not to look at `$path`, so it may not be as committed" } }
+        // The files of a submodule are listed instead of it, unless it isn't there.
+        if entry.starts_with("H 160000 ") { fail Doubt { reason: "the submodule `$path` isn't checked out" } }
+        if entry.starts_with("H 120000 ") { links.push(path) }
+    }
+    if links.len() > 0 { stay_inside(links)? }
     let ids = output_of(["git", "rev-parse", "HEAD^{tree}", "HEAD"])?.lines()
     if ids.len() != 2 { fail Doubt { reason: "Git doesn't name the commit" } }
     Code { tree: ids[0].clone(), commit: ids[1].clone(), checkouts }
+}
+
+/// Git keeps only where a link points to, not what is there.
+priv fn stay_inside(links: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let top = output_of(["git", "rev-parse", "--show-toplevel"])?.trim()
+    for link in links {
+        let target = output_of(["readlink", "-n", "--", "$top/$link"])?
+        let from_top = std.path.normalize("$link/../$target")
+        if target.starts_with("/") || from_top == ".." || from_top.starts_with("../") {
+            fail Doubt { reason: "the link `$link` points outside the repository, to `$target`" }
+        }
+    }
 }
 
 /// The folder we are in, from the top of the repository.

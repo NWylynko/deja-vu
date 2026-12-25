@@ -1,6 +1,6 @@
 // What a suite is: dejavu.json, parts of a suite, other flags, whole commands, `check` and `status`.
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { allPassed, everything, goFile, goTest, goTestAll, goVersion, outcomes, startWorld, unit } from "./project.js";
@@ -44,6 +44,21 @@ test("flags other than the suite's mean a plain run", async () => {
   await runsPlainly(at, /flag/, { command: ["go", "test", "-count=1", "-run", "TestAdd", "./..."], ran: ["cart.TestAdd", "cart.TestAddTwo", "till.TestAdd"] });
   await runsPlainly(at, /GOFLAGS/, { env: { GOFLAGS: "-run=TestAdd$" }, ran: ["cart.TestAdd", "till.TestAdd"] });
   await runsPlainly(at, /GOFLAGS/, { env: { GOFLAGS: "-mod=mod -short" } });
+});
+
+test("other Go settings from outside that can change the tests mean a plain run, and none of them does by being absent", async () => {
+  const at = world.shop();
+  await runsPlainly(at, /GODEBUG/, { env: { GODEBUG: "randseednop=0" } });
+  await runsPlainly(at, /GOEXPERIMENT/, { env: { GOEXPERIMENT: "jsonv2" } });
+  await runsPlainly(at, /go\.work/, { env: { GOWORK: "off" } });
+  const above = `${at.path}.work`;
+  mkdirSync(above);
+  writeFileSync(join(above, "go.work"), `go 1.27\n\nuse ${at.path}\n`);
+  await runsPlainly(at, /go\.work/, { env: { GOWORK: join(above, "go.work") } });
+  const own = world.project({ "go.work": "go 1.27\n\nuse .\n", "cart/cart_test.go": goFile("cart", goTest("TestAdd")) });
+  const before = world.saved.length;
+  const { status, output } = await world.run(own, await world.login());
+  assert.deepEqual([status, world.saved.length], [0, before + 1], output);
 });
 
 test("GOFLAGS that can't change a test are fine, and so are flags with a separate value or after the packages", async () => {
