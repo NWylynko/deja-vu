@@ -126,7 +126,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 - **A Node test file counts only if it reached its end.** After `process.exit(0)`, Node calls the whole file passed and leaves out its tests without a word. Nothing of that file is recorded, and the suite isn't complete. The same goes for a file without any `node:test` tests. A Rust test that ends its process is noticed too.
 - **If Node leaves out the wrong test,** because a loop makes other tests than before, everything runs again and nothing is recorded.
 - **If our own report breaks,** says something else than the exit status, or Node, Vitest, Playwright or cargo-nextest fails without saying which test or file is to blame, the plain command runs and decides, and nothing is recorded. A failure that the report names counts without a second run.
-- **An interrupted run** saves the Node files that had ended. For Rust, Vitest and Playwright it saves nothing, because their reports are written at the very end.
+- **An interrupted run** saves the Go packages and the Node files that had ended. For Rust, Vitest and Playwright it saves nothing, because their reports are written at the very end.
 - **An error outside Vitest's tests,** such as a promise nobody waited for or a process that died, can come from any file. Vitest even calls that file passed. So no pass of that run is recorded.
 - **A Vitest file that breaks while some of its tests are left out** runs again with the plain command, because our setup file could be the cause.
 - **What we don't know in Vitest,** the plain command runs: other major versions, browser mode, type checks, and coverage when something would be left out.

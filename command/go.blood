@@ -245,6 +245,9 @@ pub fn GoTest.finish(go: GoTest, mut report: RunReport) -> str {
             report.gaps.push("two tests are called ${result.name}")
         } else if result.outcome == .Passed && report.go.died.contains(package_of(result.name)) {
             report.gaps.push("${result.name} shares its process with a test that never finished")
+        } else if result.outcome == .Passed && !report.go.ended.contains(package_of(result.name)) {
+            // The run was stopped. The rest of the package would run without this test next time.
+            report.gaps.push("${result.name} is in a package that didn't end")
         } else if !report.go.nameless_failure.contains(package_of(result.name)) {
             // In a package that broke without naming a test, any test can be the cause.
             kept.push(result.clone())

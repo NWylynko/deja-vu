@@ -291,20 +291,37 @@ test("Ctrl-C, which reaches every program at once, never records a failure or a 
     process.kill(-script.pid, "SIGINT");
   } });
   assert.equal(status, 130, output);
-  for (const run of world.saved.slice(before)) assert.deepEqual([run.completion, outcomes(run)], ["interrupted", { "cart TestA": "passed" }]);
+  assert.deepEqual(world.saved.slice(before), [], "nor a pass from the process that was stopped");
 });
 
-test("an interrupted run saves only its passes", async () => {
-  const at = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestB", "t.Error()") + goTest("TestC", "time.Sleep(time.Hour)") + goTest("TestD"), ["time"]) });
+test("an interrupted run saves only the passes of packages that ended", async () => {
+  const at = world.project({
+    "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestB", "t.Error()") + goTest("TestC", "time.Sleep(time.Hour)") + goTest("TestD"), ["time"]),
+    "till/till_test.go": goFile("till", goTest("TestPay")),
+  });
   const { env } = await world.login();
   const { status, output } = await world.run(at, { env, during: async (script) => {
-    await until(() => existsSync(at.marks) && world.seen(at).includes("cart.TestC"));
+    let shown = "";
+    script.stdout.on("data", (text) => { shown += text; });
+    await until(() => shown.includes("ok  \texample.com/shop/till") && world.seen(at).includes("cart.TestC"));
     script.kill("SIGTERM");
   } });
   assert.equal(status, 130, output);
   const run = world.saved.at(-1);
-  assert.deepEqual([run.tree, run.completion, outcomes(run)], [at.tree, "interrupted", { "cart TestA": "passed" }], output);
+  assert.deepEqual([run.tree, run.completion, outcomes(run)], [at.tree, "interrupted", { "till TestPay": "passed" }], output);
   assert.equal((await world.check(at, { env })).stdout, "run\n");
+});
+
+test("Go: after an interrupted run, a test that breaks a later one in its package isn't left out", async () => {
+  const at = world.project({ "cart/cart_test.go": goFile("cart", `var full bool\n${goTest("TestA", "full = true")}${goTest("TestB", `if os.Getenv("SLOW") != "" { time.Sleep(time.Hour) }`)}${goTest("TestC", `if full { t.Fatal("wrong total") }`)}`, ["time"]) });
+  const { env } = await world.login();
+  const stopped = await world.run(at, { env: { ...env, SLOW: "1" }, during: async (script) => {
+    await until(() => existsSync(at.marks) && world.seen(at).includes("cart.TestB"));
+    script.kill("SIGTERM");
+  } });
+  assert.equal(stopped.status, 130, stopped.output);
+  const next = await world.run(at, { env });
+  assert.deepEqual([next.status, next.ran], [1, ["cart.TestA", "cart.TestB", "cart.TestC"]], next.output);
 });
 
 test("a service that can't save, or is slow, changes nothing about the result", async (t) => {
