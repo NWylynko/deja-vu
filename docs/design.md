@@ -64,6 +64,11 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **Settings from outside,** such as `NODE_OPTIONS`, `RUSTFLAGS` or `NEXTEST_*`, are treated like `GOFLAGS`.
   - **The version of cargo-nextest** isn't compared. It only starts the tests; the code and Rust's version decide what they are.
   - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
+- **A recorded pass has run: Go's own cached passes don't count.** Go replays a package's old result, marked `(cached)`, if its inputs look the same. It doesn't notice everything, such as another version of a program that a test starts. So when `dejavu run` is going to record, it adds `-count=1` to `go test`, also for a suite with `one_result`.
+  - **When nothing can be recorded,** such as without a login or with files that aren't committed, the command runs as typed and Go's cache stays in use.
+  - **A `-count` of the project's own stays,** and the suite keeps its name and its results.
+  - **The cost:** a second full run in the same workspace takes the full time again.
+  - **Not covered:** a suite that starts `go test` through something else, such as `make test`. `dejavu` can't see that, so such a command needs its own `-count=1`.
 - **What Git ignores isn't compared either:** installed packages and builds can belong to older code. A test command should make them again from the commit first, as `e2e/prepare` does here.
 - **The image and other installed tools are not compared,** so each project has to keep development and CI the same. The best way is one image, pinned by digest, for both. If they differ, a test that passed in one place is skipped in the other, although it might have failed there. And a test that fails in only one place stops the other too.
 - **`.dev-image` holds a project to that.** This optional file at the top of the repository has one line, the image with its digest, such as `example.com/shop-dev:1@sha256:...`. CI runs in the image it names, and whatever starts a development machine or a CI job sets the variable `DEV_IMAGE` to the image it started.

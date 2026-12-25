@@ -68,7 +68,7 @@ pub fn GoTest.runs(go: GoTest, name: str) -> bool { go.packages.contains(package
 
 /// One command for each package with passes to leave out, because `-skip` applies to every package
 /// of a command, and one for all the others.
-pub fn GoTest.plan(go: GoTest, passed: Vec<str>, fresh: bool) -> Plan {
+pub fn GoTest.plan(go: GoTest, passed: Vec<str>) -> Plan {
     let names: Map<str, str> = Map.new()
     let left_out: Vec<str> = []
     for recorded in passed {
@@ -90,19 +90,30 @@ pub fn GoTest.plan(go: GoTest, passed: Vec<str>, fresh: bool) -> Plan {
         if skip.len() == 0 {
             whole.push(package.clone())
         } else {
-            commands.push(go.command(["-skip=^($skip)$"], [package.clone()], fresh))
+            commands.push(go.command(["-skip=^($skip)$"], [package.clone()]))
         }
     }
-    if whole.len() > 0 { commands.push(go.command([], whole, fresh)) }
+    if whole.len() > 0 { commands.push(go.command([], whole)) }
     Plan { commands, left_out }
 }
 
-priv fn GoTest.command(go: GoTest, extra: Vec<str>, packages: Vec<str>, fresh: bool) -> Vec<str> {
-    let argv: Vec<str> = ["go", "test", "-json"]
+priv fn GoTest.command(go: GoTest, extra: Vec<str>, packages: Vec<str>) -> Vec<str> {
+    let argv = past_go_cache(["go", "test", "-json"], go.flags)
     argv.append_cloned(go.flags)
-    if fresh { argv.push("-count=1") }
     argv.append_cloned(extra)
     argv.append_cloned(packages)
+    argv
+}
+
+/// A recorded pass must have run, and Go replays passes from its own cache unless it gets `-count`. A
+/// project's own `-count` stays. `start` is where the command's flags go.
+pub fn past_go_cache(start: Vec<str>, flags: Vec<str>) -> Vec<str> {
+    let argv = start.clone()
+    for flag in flags {
+        let name = flag.split("=")[0]
+        if name == "-count" || name == "--count" { return argv }
+    }
+    argv.push("-count=1")
     argv
 }
 
