@@ -160,7 +160,7 @@ pub fn Framework.plan(framework: Framework, passed: Vec<str>, failed: Vec<str>) 
         .Playwright { playwright } => playwright.plan(passed)?,
         .Whole { command } => {
             let plan = command.plan(passed)
-            if plan.commands.len() > 0 && command.argv[0] == "cargo" { past_cargo_builds([])? }
+            if plan.commands.len() > 0 && command.argv[0] == "cargo" { past_cargo_builds(plain_cargo_flags(command.argv)?)? }
             plan
         },
     }

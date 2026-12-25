@@ -1,10 +1,11 @@
 // `dejavu run` around Rust's tests: `cargo test` becomes cargo-nextest and `cargo test --doc`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { outcomes, startWorld, until } from "./project.js";
+import { root } from "./service.js";
 
 let world;
 before(async () => { world = await startWorld(); });
@@ -76,6 +77,44 @@ test("Rust: a recorded pass is never one of an older program that Cargo takes fo
     assert.notEqual(status, 0, `${what}: ${output}`);
     assert.deepEqual([ran, Object.values(outcomes(world.saved.at(-1)))], [["adds"], ["failed"]], `${what}: ${output}`);
   }
+});
+
+test("Rust: the older programs are deleted only before a run that is recorded, and if that isn't certain, nothing is", async () => {
+  // Writes down what it is asked, and can refuse to clean, like a Cargo that doesn't know how.
+  const tools = `${world.folder}/noting-cargo`;
+  mkdirSync(tools);
+  const real = execFileSync("sh", ["-c", "command -v cargo"], { encoding: "utf8" }).trim();
+  writeFileSync(join(tools, "cargo"), `#!/bin/sh\necho "$*" >> "$ASKED"\n[ "$1" != clean ] || [ -z "$NO_CLEAN" ] || { echo "error: unexpected argument" >&2; exit 1; }\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const files = { "src/lib.rs": rustTest("adds") };
+  const whole = (...flags) => { const argv = ["cargo", "test", "--offline", ...flags]; return { command: argv, language, one_result: true }; };
+  const attempt = async (at, env, suite, more = {}) => {
+    const asked = `${at.path}.asked`, before = world.saved.length;
+    writeFileSync(asked, "");
+    const PATH = [tools, join(root, "build"), process.env.PATH].join(":");
+    const { status, ran, output } = await run(at, { command: suite.command, env: { ...env, ...more, ASKED: asked, PATH } });
+    assert.equal(status, 0, output);
+    return { cleaned: readFileSync(asked, "utf8").split("\n").filter((line) => line.startsWith("clean")), saved: world.saved.length - before, ran: ran.length };
+  };
+  const typed = { command, language };
+  for (const [suite, clean] of [[typed, "clean --workspace"], [whole(), "clean --workspace --offline"]]) {
+    const at = project(files, suite);
+    const { env } = await world.login();
+    const none = { cleaned: [], saved: 0, ran: 1 };
+    assert.deepEqual(await attempt(at, {}, suite), none, "without a login");
+    writeFileSync(join(at.path, "new-file"), "");
+    assert.deepEqual(await attempt(at, env, suite), none, "with a file that isn't committed");
+    rmSync(join(at.path, "new-file"));
+    const refused = await attempt(at, env, suite, { NO_CLEAN: "1" });
+    assert.deepEqual([refused.cleaned.length, refused.saved, refused.ran], [1, 0, 1], "when Cargo can't");
+    assert.deepEqual(await attempt(at, env, suite), { cleaned: [clean], saved: 1, ran: 1 });
+    assert.deepEqual(await attempt(at, env, suite), { ...none, ran: 0 }, "when everything has passed");
+  }
+  for (const flags of [["--target-dir", "other"], ["--target-dir=other"], ["--manifest-path", "Cargo.toml"], ["--config", "build.jobs=2"], ["--profile", "dev"]]) {
+    const suite = whole(...flags);
+    assert.deepEqual(await attempt(project(files, suite), (await world.login()).env, suite), { cleaned: [], saved: 0, ran: 1 }, flags.join(" "));
+  }
+  const suite = whole("--release", "--lib", "--", "--nocapture", "--test-threads=1");
+  assert.deepEqual(await attempt(project(files, suite), (await world.login()).env, suite), { cleaned: ["clean --workspace --offline --release"], saved: 1, ran: 1 }, "what follows `--` is for the tests");
 });
 
 test("Rust: doc tests always run, so a suite with one is never complete, and a failing one fails", async () => {
