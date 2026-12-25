@@ -42,7 +42,7 @@ jobs:
           newest="$(objdump -T build/dejavu | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
           echo "$newest"
           test "$(printf '%s\n' "$newest" GLIBC_2.36 | sort -V | tail -1)" = GLIBC_2.36
-      # Without `dejavu`, so every test runs.
+      # e2e/run-suite never uses `dejavu` here, so every test runs.
       - run: npm test
         working-directory: e2e
       - run: |

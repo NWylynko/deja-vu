@@ -46,7 +46,7 @@ jobs:
           echo "release=$answer" >> "$GITHUB_OUTPUT"
           [ "$answer" = yes ] || echo "Nothing to release: \`latest\` already has \`$GITHUB_SHA\` or something newer." >> "$GITHUB_STEP_SUMMARY"
 
-  # Never installs `dejavu`, so nothing is left out. contract.yml explains the image and the users.
+  # e2e/run-suite never uses `dejavu` here, so nothing is left out. contract.yml explains the image and the users.
   test:
     needs: pick
     if: needs.pick.outputs.release == 'yes'
