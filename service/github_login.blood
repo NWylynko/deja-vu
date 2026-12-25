@@ -34,6 +34,22 @@ pub fn check_github_token(github: GithubLogin, token: str) -> GithubJob
     check_claims(parts.payload, github.issuer, std.sys.Clock.wall().ns / 1_000_000_000)?
 }
 
+/// Before the body is read, on the thread that reads requests, so it never waits: only keys already read count.
+/// False when the key isn't among them. The worker checks the whole login again either way.
+pub fn check_github_token_before_body(github: GithubLogin, token: str) -> bool needs { std.sys.Clock, LibCrypto } fails { Refused } {
+    let parts = split_token(token)?
+    let kid = signing_key_id(parts.header)?
+    let known = std.sync.Shared.with_mutex(github.known, { mut known =>
+        let found: Option<Vec<u8>> = .None
+        for key in known.keys { if key.kid == kid { found = .Some(key.der.clone()) } }
+        found
+    })
+    let .Some(der) = known else { return false }
+    verify_rs256(der, parts.signed, parts.signature) catch { _ => fail Refused { reason: "wrong signature" } }
+    check_claims(parts.payload, github.issuer, std.sys.Clock.wall().ns / 1_000_000_000)?
+    true
+}
+
 priv enum KeySearch { Found(Vec<u8>), NoSuchKey, BeingRead, ReadThem, ReadThemAgain(Vec<u8>) }
 
 priv fn find_key(github: GithubLogin, kid: str) -> Vec<u8>

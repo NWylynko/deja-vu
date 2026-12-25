@@ -3,8 +3,10 @@ namespace dejavu_service
 
 priv const GITHUB_ISSUER: str = "https://token.actions.githubusercontent.com"
 priv const WORKERS: u64 = 4
-/// Each can hold a body in memory. More wait to connect.
-priv const MAX_CONNECTIONS: u64 = 256
+/// Clearly more than the proxy in front keeps open. Their bodies share the two budgets in body_budget.blood.
+priv const MAX_CONNECTIONS: u64 = 1024
+/// The longest pause while a request arrives.
+priv const READ_PAUSE_MS: u64 = 10_000
 
 priv struct ServerStopped { reason: str }
 
@@ -75,6 +77,8 @@ priv fn serve(config: pg.Config)
         known: std.sync.Shared.new_mutex(KnownKeys { keys: [], read_at: .None, failed_at: .None, being_read: true }),
     }
     defer GithubLogin.close(move github)
+    let budget = BodyBudget.new()
+    defer BodyBudget.close(move budget)
     // Before any thread starts, so that all of them leave these signals to this one.
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer std.sys.SignalWatcher.close(move signals) ?? ()
@@ -90,17 +94,17 @@ priv fn serve(config: pg.Config)
     defer pool.release()
     let (server, handle) = http.BoundServer.bind(http.ServerConfig {
         addr: listen.bits(), port, max_conns: MAX_CONNECTIONS, drain_ms: 9_000,
-        config: http.Config { max_body: MAX_READ_BYTES, queue_at_cap: true },
+        config: http.Config { max_body: MAX_READ_BYTES, idle_ms: REQUEST_ARRIVAL_MS, read_progress_ms: READ_PAUSE_MS, queue_at_cap: true },
     })?
     defer handle.release()
-    provide { http.SseHub.None, RequestWorker(config, idle, github, guard) } {
+    provide { http.SseHub.None, RequestWorker(config, idle, github, guard, budget) } {
         scope {
             let workers = fork { pool.run() }
             let keys = fork {
                 read_github_keys(github) catch { Unavailable { reason } => std.sys.Stdio.eprintln("unavailable: $reason") }
             }
             std.sys.Stdio.eprintln("dejavu service on $listen_text:$port")
-            let ended = provide { http.WorkerLane.FromPool(pool), http.PipeLane.None, http.Ticker.None, RequestReader(guard) } {
+            let ended = provide { http.WorkerLane.FromPool(pool), BodyBudget.Lane(budget), http.PipeLane.None, http.Ticker.None, RequestReader(guard, github, budget) } {
                 try {
                     server.run_on_signals(signals)?
                     ""

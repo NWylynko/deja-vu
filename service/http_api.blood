@@ -34,7 +34,7 @@ priv fn LoginGuard.refuse(guard: LoginGuard, req: http.Request, reason: str) -> 
 }
 
 /// Runs on the one thread that reads requests, so nothing here may wait.
-pub layer RequestReader(guard: LoginGuard): http.Exchange needs { std.sys.Clock, std.sys.Stdio } {
+pub layer RequestReader(guard: LoginGuard, github: GithubLogin, budget: BodyBudget): http.Exchange needs { std.sys.Clock, std.sys.Stdio, LibCrypto } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, "/v1/runs", SAVE_RUN, .Worker {})?
         b.add_with_plan(.Get, "/v1/results", LOOK_UP_RESULTS, .Worker {})?
@@ -44,18 +44,29 @@ pub layer RequestReader(guard: LoginGuard): http.Exchange needs { std.sys.Clock,
 
     /// Before the body is read.
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
-        if meta.route_id == HEALTH { return .Proceed }
-        if guard.is_blocked(req) {
-            return .Reply(http.Response.error_json(429, "too_many_failed_logins", "Too many failed logins from this address. Try again in a minute."))
-        }
-        if req.bearer().is_none() { return .Reply(guard.refuse(req, "no bearer token")) }
         let length = std.num.parse_u64(req.header("content-length") ?? "0") ?? 0
+        // A body without a length may grow to the limit.
+        let bytes = if req.header("transfer-encoding").is_some() { MAX_READ_BYTES } else { length }
+        let checked = false
+        if meta.route_id != HEALTH {
+            if guard.is_blocked(req) {
+                return .Reply(http.Response.error_json(429, "too_many_failed_logins", "Too many failed logins from this address. Try again in a minute."))
+            }
+            let .Some(token) = req.bearer() else { return .Reply(guard.refuse(req, "no bearer token")) }
+            if length > MAX_READ_BYTES { return .Reply(too_large()) }
+            // An answer from here closes the connection, so without a body the worker refuses instead.
+            if bytes > 0 {
+                checked = try { check_login_before_body(github, token)? } catch { Refused { reason } => return .Reply(guard.refuse(req, reason)) }
+            }
+        }
         if length > MAX_READ_BYTES { return .Reply(too_large()) }
+        if bytes > 0 && !budget.reserve(meta, bytes, checked) { return .Reply(unavailable("no room for another request body")) }
         .Proceed
     }
 
     /// Workers answer every known call, so only unknown ones end up here.
     fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        budget.give_back(meta)
         if meta.match_status == 405 { return .Reply(http.Response.error_json(405, "method_not_allowed", "This address doesn't take this method.")) }
         .Reply(http.Response.error_json(404, "not_found", "There is nothing here."))
     }
@@ -67,14 +78,26 @@ pub layer RequestReader(guard: LoginGuard): http.Exchange needs { std.sys.Clock,
     }
 }
 
+/// True if the login is a GitHub token whose signature and claims are right. Refuses what is surely wrong.
+priv fn check_login_before_body(github: GithubLogin, token: str) -> bool needs { std.sys.Clock, LibCrypto } fails { Refused } {
+    if !token.starts_with(TOKEN_PREFIX) { return check_github_token_before_body(github, token)? }
+    if token.len() < TOKEN_PREFIX.len() + 64 { fail Refused { reason: "a repository token too short" } }
+    for i in TOKEN_PREFIX.len()..token.len() {
+        let b = token.byte(i)
+        if !((b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66)) { fail Refused { reason: "a repository token that isn't lowercase hexadecimal" } }
+    }
+    false
+}
+
 priv fn too_large() -> http.Response { http.Response.error_json(413, "too_large", "The body is over 5 MiB.") }
 
 priv struct TooLarge {}
 
-pub layer RequestWorker(config: pg.Config, idle: std.sync.Channel<Connection>, github: GithubLogin, guard: LoginGuard): http.WorkerHandler
+pub layer RequestWorker(config: pg.Config, idle: std.sync.Channel<Connection>, github: GithubLogin, guard: LoginGuard, budget: BodyBudget): http.WorkerHandler
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto, SocketOptions }
 {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        defer budget.give_back(meta)
         // There are as many connections as workers, so one is always free.
         let connection = std.sync.Channel.recv(idle) catch { _ => return .Reply(internal_error("no connection to borrow")) }
         let response = try { answer(mut connection, config, github, meta.route_id, req)? } catch {

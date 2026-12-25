@@ -1,0 +1,68 @@
+/// Room for request bodies in memory: two fixed amounts, however many connections there are.
+namespace dejavu_service
+
+/// Each of the two: for bodies whose GitHub login was checked before they were read, and for all others.
+pub const BODY_BUDGET_BYTES: u64 = 33_554_432
+/// The least a body is charged. Also covers what each body costs besides its bytes, and keeps the list short.
+pub const BODY_MIN_CHARGE_BYTES: u64 = 65_536
+/// How long a request may take to arrive, head and body together. Blood ends it then.
+pub const REQUEST_ARRIVAL_MS: u64 = 60_000
+/// Blood doesn't say when a body stops halfway, so its room comes back once Blood has surely ended it.
+priv const ARRIVING_ROOM_NS: u64 = (REQUEST_ARRIVAL_MS + 5_000) * 1_000_000
+
+priv struct BodyRoom { conn: u64, request: u64, bytes: u64, checked: bool, arriving_until: Option<u64> }
+
+pub struct BodyBudget { rooms: std.sync.Shared<std.sync.Mutex<Vec<BodyRoom>>> }
+
+pub fn BodyBudget.new() -> BodyBudget {
+    BodyBudget { rooms: std.sync.Shared.new_mutex([]) }
+}
+
+pub fn BodyBudget.close(move budget: BodyBudget) {
+    let BodyBudget { rooms } = move budget
+    std.sync.Shared.release_mutex(move rooms)
+}
+
+/// Room for a body that is about to be read, or false if its budget has too little left.
+pub fn BodyBudget.reserve(budget: BodyBudget, meta: http.RequestMeta, bytes: u64, checked: bool) -> bool needs { std.sys.Clock } {
+    let conn = meta.conn_id.raw()
+    let request = meta.request_id
+    let charged = if bytes < BODY_MIN_CHARGE_BYTES { BODY_MIN_CHARGE_BYTES } else { bytes }
+    std.sync.Shared.with_mutex(budget.rooms, { mut rooms =>
+        let now = std.sys.Clock.now()
+        rooms.retain({ room => match room.arriving_until { .Some(until) => until > now, .None => true } })
+        let used: u64 = 0
+        for room in rooms { if room.checked == checked { used += room.bytes } }
+        if used + charged > BODY_BUDGET_BYTES { return false }
+        rooms.push(BodyRoom { conn, request, bytes: charged, checked, arriving_until: .Some(now + ARRIVING_ROOM_NS) })
+        true
+    })
+}
+
+/// The body is complete: its room stays until it is given back, however long a worker takes.
+pub fn BodyBudget.complete(budget: BodyBudget, meta: http.RequestMeta) {
+    let conn = meta.conn_id.raw()
+    let request = meta.request_id
+    std.sync.Shared.with_mutex(budget.rooms, { mut rooms =>
+        for i in 0..rooms.len() {
+            if rooms[i].conn == conn && rooms[i].request == request { rooms[i].arriving_until = .None }
+        }
+    })
+}
+
+pub fn BodyBudget.give_back(budget: BodyBudget, meta: http.RequestMeta) {
+    let conn = meta.conn_id.raw()
+    let request = meta.request_id
+    std.sync.Shared.with_mutex(budget.rooms, { mut rooms => rooms.retain({ room => room.conn != conn || room.request != request }) })
+}
+
+/// Blood hands a complete body to the workers here, on the thread that reads requests.
+pub layer BodyBudget.Lane(budget: BodyBudget): http.WorkerLane needs { http.WorkerLane } {
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        budget.complete(meta)
+        let submitted = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+        if submitted is .Err(_) { budget.give_back(meta) }
+        submitted
+    }
+    ..
+}
