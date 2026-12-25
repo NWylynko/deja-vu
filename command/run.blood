@@ -114,7 +114,7 @@ priv fn save(job: Job, report: RunReport, last: std.sys.Exit, rerun: bool)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError }
 {
     let changed = try {
-        if committed_code()? == job.at.code { "" } else { "another commit is checked out now" }
+        if committed_code()? == job.at.code { "" } else { "another commit is or was checked out" }
     } catch {
         Doubt { reason } => reason.clone(),
     }

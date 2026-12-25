@@ -179,6 +179,33 @@ test("a suite in a folder counts only there", async () => {
   assert.equal(world.saved.length, before);
 });
 
+test("a suite in a folder isn't recorded while Git was told not to look at a file elsewhere, or in a submodule", async () => {
+  const price = (from) => ({ "cart/cart_test.go": goFile("cart", goTest("TestAdd", `if b, _ := os.ReadFile("${from}"); string(b) != "1" { t.Fatal("wrong price") }`)) });
+  const hide = (git, file) => { git("update-index", "--assume-unchanged", "price"); writeFileSync(file, "1"); };
+  const prices = world.project({ price: "2" });
+  const ways = {
+    elsewhere: () => {
+      const at = world.project({ ...price("../price"), price: "2" }, { unit: { ...unit, folder: "cart" } });
+      hide(at.git, join(at.path, "price"));
+      return at;
+    },
+    "in a submodule": () => {
+      const at = world.project(price("../prices/price"), { unit: { ...unit, folder: "cart" } });
+      at.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", prices.path, "prices");
+      at.git("commit", "-qm", "prices");
+      hide((...args) => at.git("-C", "prices", ...args), join(at.path, "prices/price"));
+      return at;
+    },
+  };
+  for (const [where, make] of Object.entries(ways)) {
+    const at = make();
+    const before = world.saved.length;
+    const { status, ran, output } = await world.run(at, { ...(await world.login()), folder: "cart" });
+    assert.deepEqual([status, ran, world.saved.length], [0, ["cart.TestAdd"], before], `${where}: ${output}`);
+    assert.match(output, /Git was told not to look at `.*price`/, where);
+  }
+});
+
 test("`status` lists what passed, failed or is missing", async () => {
   const lint = { command: ["sh", "lint.sh"], language: unit.language };
   const at = world.shop("", { suites: { unit, lint } });
