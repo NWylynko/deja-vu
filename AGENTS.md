@@ -118,7 +118,7 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 - **The `action` checks aren't part of a release.** They test the action and an image that is already published, and run on main after each merge.
 - **GitHub can start a scheduled run late or drop it,** and turns the schedule off after 60 days without activity in the repository. Turn it on again on the workflow's page.
 
-**The command** has its own releases, and the schedule never makes one. To release it, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own. That pull request also changes both in `dev-image/Dockerfile`, or a test fails. That pull request also changes the version that `.github/workflows/action.yml` expects, so it needs the `workflows-reviewed` label.
+**The command** has its own releases, and the schedule never makes one. To release it, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own. That pull request also changes both in `dev-image/Dockerfile`, or a test fails, and the version that `.github/workflows/action.yml` expects, so it needs the `workflows-reviewed` label.
 
 ### Pull requests
 
