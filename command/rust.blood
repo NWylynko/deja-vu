@@ -86,6 +86,36 @@ priv fn count_doc_libraries(workspace: bool) -> u64 needs { std.sys.Process, std
     count
 }
 
+/// A recorded result must come from this code. Cargo takes an old program for a new one if the files look
+/// older, such as one moved into place, or if another checkout built in the same folder. So it has to
+/// build the project's own packages again. The ones it depends on stay.
+pub fn past_cargo_builds(flags: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let argv: Vec<str> = ["cargo", "clean", "--workspace"]
+    let same: Vec<str> = ["--release", "-r", "--locked", "--offline", "--frozen"]
+    for flag in flags { if same.contains(flag) { argv.push(flag.clone()) } }
+    let _ = output_of(argv)?
+}
+
+/// The flags of a `cargo` command that is one result. Fails if one could make Cargo build in another
+/// folder or with other settings than `cargo clean` would look for.
+pub fn plain_cargo_flags(argv: Vec<str>) -> Vec<str> fails { Doubt } {
+    let plain: Vec<str> = [
+        "--workspace", "--all", "--package", "-p", "--exclude", "--lib", "--bins", "--bin", "--tests", "--test", "--examples", "--example", "--benches", "--bench",
+        "--all-targets", "--doc", "--all-features", "--no-default-features", "--features", "-F", "--release", "-r", "--locked", "--offline", "--frozen",
+        "--no-fail-fast", "--check", "--quiet", "-q", "--verbose", "-v",
+    ]
+    let flags: Vec<str> = []
+    for arg in argv {
+        // The rest is for the tests or the tool.
+        if arg == "--" { break }
+        if arg.starts_with("+") || arg.starts_with("-") && !plain.contains(arg.split("=")[0]) {
+            fail Doubt { reason: "with `$arg`, it isn't certain that `cargo clean` deletes what this command built before" }
+        }
+        flags.push(arg.clone())
+    }
+    flags
+}
+
 /// Nextest runs last, because its exit status says whether its report is whole.
 pub fn RustTest.plan(rust: RustTest, passed: Vec<str>) -> Plan needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
     let folder = new_folder()?
