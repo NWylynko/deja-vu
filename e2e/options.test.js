@@ -60,6 +60,17 @@ test("max_age_hours: an older pass doesn't count for `run` or `check`; an older 
   assert.deepEqual([stopped.status, stopped.ran], [1, []], stopped.output);
 });
 
+test("max_age_hours: a pass counts until it is exactly that many hours old, by the service's clock", async () => {
+  const at = world.shop("", { suites: { unit: { ...unit, max_age_hours: 24 } } });
+  const { env, repository } = await world.recorded(at, allPassed);
+  const ageBy = (interval) => world.service.database.query("update runs set recorded_at = recorded_at - $2::interval where repository_id = (select id from repositories where github_id = $1)", [repository.githubId, interval]);
+  // The check itself takes a few seconds, which only makes the pass older.
+  await ageBy("23 hours 59 minutes 30 seconds");
+  assert.equal((await world.check(at, { env })).stdout, "passed\n");
+  await ageBy("30 seconds");
+  assert.equal((await world.check(at, { env })).stdout, "run\n");
+});
+
 test("max_age_hours that isn't a whole number of hours above zero means a plain run", async () => {
   for (const max_age_hours of [0, -1, 1.5, "24"]) {
     const at = world.shop("", { suites: { unit: { ...unit, max_age_hours } } });
