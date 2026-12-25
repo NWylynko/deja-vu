@@ -1,6 +1,6 @@
 // What `dejavu run` saves, and what a second run then does with it.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -145,18 +145,23 @@ test("with files that aren't committed, everything runs, nothing is recorded, an
       at.git("status");
       writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n");
     },
-    "changed, with its old size and time, and Git told not to look further": (at) => {
-      const file = join(at.path, "go.mod"), { atime, mtime } = statSync(file);
+    "changed, with its old size and time, and Git told not to look further": async (at) => {
+      // Git compares what is in a file that is as new as its index, so this one has to be older.
+      const file = join(at.path, "go.mod"), old = new Date(Date.now() - 100_000);
+      utimesSync(file, old, old);
       at.git("config", "core.trustctime", "false");
-      at.git("config", "core.checkStat", "minimal");
+      at.git("status");
+      // It compares whole seconds.
+      const looked = Date.now();
+      await until(() => Date.now() - looked > 1000);
       writeFileSync(file, "module example.com/shop\n\ngo 1.26\n");
-      utimesSync(file, atime, mtime);
+      utimesSync(file, old, old);
     },
   };
   for (const [how, change] of Object.entries(ways)) {
     const at = world.shop();
     const { env } = await world.recorded(at, { "cart TestAdd": "passed", "till TestPay": "failed" });
-    change(at);
+    await change(at);
     const before = world.saved.length;
     const { status, ran, output } = await world.run(at, { env });
     assert.deepEqual([status, ran, world.saved.length], [0, everything, before], `${how}: ${output}`);
