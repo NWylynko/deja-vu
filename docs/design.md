@@ -70,6 +70,9 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **A `-count` of the project's own stays,** and the suite keeps its name and its results.
   - **The cost:** a second full run in the same workspace takes the full time again.
   - **Not covered:** a suite that starts `go test` through something else, such as `make test`. `dejavu` can't see that, so such a command needs its own `-count=1`.
+- **Nor does an older program of Cargo's count.** Cargo compares the times of files, not what is in them. It takes the old program for the new code if a file with an older time was moved into place (`mv new.rs src/lib.rs`), or if another checkout built last in the same target folder. So when `dejavu run` is going to record, it starts with `cargo clean --workspace`, also for a `cargo` command with `one_result`.
+  - **The cost:** Cargo builds the project's own packages again. The ones they depend on stay.
+  - **Not covered:** a suite that starts Cargo through something else, such as `make test`.
 - **What Git ignores isn't compared either:** installed packages and builds can belong to older code. A test command should make them again from the commit first, as `e2e/prepare` does here.
 - **The image and other installed tools are not compared,** so each project has to keep development and CI the same. The best way is one image, pinned by digest, for both. If they differ, a test that passed in one place is skipped in the other, although it might have failed there. And a test that fails in only one place stops the other too.
 - **`.dev-image` holds a project to that.** This optional file at the top of the repository has one line, the image with its digest, such as `example.com/shop-dev:1@sha256:...`. CI runs in the image it names, and whatever starts a development machine or a CI job sets the variable `DEV_IMAGE` to the image it started.

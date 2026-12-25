@@ -152,10 +152,17 @@ pub fn Framework.plan(framework: Framework, passed: Vec<str>, failed: Vec<str>) 
     match framework {
         .Go { go } => go.plan(passed),
         .Node { node } => node.plan(passed)?,
-        .Rust { rust } => rust.plan(passed)?,
+        .Rust { rust } => {
+            past_cargo_builds(rust.flags)?
+            rust.plan(passed)?
+        },
         .Vitest { vitest } => vitest.plan(passed, failed)?,
         .Playwright { playwright } => playwright.plan(passed)?,
-        .Whole { command } => command.plan(passed),
+        .Whole { command } => {
+            let plan = command.plan(passed)
+            if plan.commands.len() > 0 && command.argv[0] == "cargo" { past_cargo_builds([])? }
+            plan
+        },
     }
 }
 

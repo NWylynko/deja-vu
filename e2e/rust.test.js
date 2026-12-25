@@ -1,7 +1,7 @@
 // `dejavu run` around Rust's tests: `cargo test` becomes cargo-nextest and `cargo test --doc`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { outcomes, startWorld, until } from "./project.js";
@@ -48,6 +48,34 @@ test("Rust: only what passed is left out, in its own binary; a failure stops the
   const rerun = await run(at, { env, options: ["--rerun"] });
   assert.deepEqual([rerun.status, rerun.ran, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [0, ["adds"], { "shop::cart adds": "passed" }, "complete"], rerun.output);
   assert.equal((await world.check(at, { env })).stdout, "passed\n");
+});
+
+// Cargo compares the times of files, not what is in them.
+test("Rust: a recorded pass is never one of an older program that Cargo takes for this code", async () => {
+  const files = (sum) => ({ "src/lib.rs": rustTest("adds", `assert_eq!(1 + 1, ${sum});`) });
+  const moved = (suite) => async (env) => {
+    const at = project(files(2), suite);
+    writeFileSync(`${at.path}.new`, files(3)["src/lib.rs"]);
+    assert.equal((await run(at, { env, command: suite?.command ?? command })).status, 0);
+    renameSync(`${at.path}.new`, join(at.path, "src/lib.rs"));
+    at.git("commit", "-qam", "wrong");
+    return at;
+  };
+  for (const [what, make, more = {}] of [
+    ["an older file was moved into place", moved()],
+    ["the same, with the command as one result", moved({ command: ["cargo", "test", "--offline"], language, one_result: true }), { command: ["cargo", "test", "--offline"] }],
+    ["another checkout built last in the same folder", async (env) => {
+      const at = project(files(3));
+      assert.equal((await run(project(files(2)), { env })).status, 0);
+      return at;
+    }, { env: { CARGO_TARGET_DIR: join(world.folder, "one-target") } }],
+  ]) {
+    const env = { ...(await world.login()).env, ...more.env };
+    const at = await make(env);
+    const { status, ran, output } = await run(at, { ...more, env });
+    assert.notEqual(status, 0, `${what}: ${output}`);
+    assert.deepEqual([ran, Object.values(outcomes(world.saved.at(-1)))], [["adds"], ["failed"]], `${what}: ${output}`);
+  }
 });
 
 test("Rust: doc tests always run, so a suite with one is never complete, and a failing one fails", async () => {
