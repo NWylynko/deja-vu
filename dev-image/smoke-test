@@ -24,6 +24,11 @@ git bundle create --quiet - HEAD | in_workspace '
   cat > /tmp/repository.bundle
   git -c advice.detachedHead=false clone --quiet /tmp/repository.bundle /workspace/deja-vu'
 
+step "dejavu, and infisical to read its token with"
+in_workspace '
+  test "$(dejavu version)" = "$(sed -n "s/^ARG DEJAVU_VERSION=//p" /workspace/deja-vu/dev-image/Dockerfile)"
+  infisical --version'
+
 step "npm ci, then no more network"
 in_workspace '
   for folder in contract e2e; do (cd "/workspace/deja-vu/$folder" && npm ci --ignore-scripts); done'

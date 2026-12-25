@@ -29,6 +29,19 @@ test("the dev image has the releases of its tools that the workflows use", () =>
   }
 });
 
+test("the dev image has the released dejavu that the action installs", () => {
+  const image = read("dev-image/Dockerfile");
+  const action = read("action/start");
+  for (const [what, inImage, inAction] of [
+    ["version", /^ARG DEJAVU_VERSION=(\S+)$/gm, /^version=(\S+)$/gm],
+    ["checksum", /^ARG DEJAVU_SHA256=([0-9a-f]{64})$/gm, /^sha256=([0-9a-f]{64})$/gm],
+  ]) {
+    const pinned = all(action, inAction);
+    assert.equal(pinned.length, 1, `action/start names the ${what} once`);
+    assert.deepEqual(all(image, inImage), pinned, what);
+  }
+});
+
 test("every workflow that uses the dev image names the same one, and none installs a Node of its own", () => {
   const workflows = readdirSync(join(root, ".github/workflows")).map((name) => read(`.github/workflows/${name}`)).join("\n");
   const named = all(workflows, /^ *image: *(ghcr\.io\/nwylynko\/deja-vu-dev-image\S*)/gm);
