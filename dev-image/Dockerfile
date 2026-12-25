@@ -12,7 +12,7 @@ RUN find /usr/local/go/src \( -name testdata -type d -o -name '*_test.go' \) -pr
 # Only rustc, cargo and the standard library.
 FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS rust
 
-FROM ghcr.io/nwylynko/agentic-dev-machines/adm-code:sha-412972183b61@sha256:a0229acf266a5dd372224078104c5f714980dd564b100ef91454ec3beef1f283
+FROM ghcr.io/nwylynko/agentic-dev-machines/adm-code:sha-93d2e7aa41bd@sha256:b3d34d0b36e6eb304cb7d52d3c66b677c244b5c156c67bc66b1461768dafe5e7
 
 # No database of its own: the tests start theirs. ssl-cert makes a private key when it is installed.
 RUN apt-get update \
