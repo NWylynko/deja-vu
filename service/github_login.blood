@@ -39,9 +39,9 @@ priv enum KeySearch { Found(Vec<u8>), NoSuchKey, BeingRead, ReadThem, ReadThemAg
 priv fn find_key(github: GithubLogin, kid: str) -> Vec<u8>
     needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, Unavailable }
 {
-    let now = std.sys.Clock.now()
     let max_age = github.max_age_ns
     let search = std.sync.Shared.with_mutex(github.known, { mut known =>
+        let now = std.sys.Clock.now()
         let result: KeySearch = .NoSuchKey
         for key in known.keys { if key.kid == kid { result = .Found(key.der.clone()) } }
         let age = now - (known.read_at ?? 0)
@@ -83,8 +83,8 @@ priv fn find_key(github: GithubLogin, kid: str) -> Vec<u8>
 /// Only for whoever set `being_read`.
 pub fn read_github_keys(github: GithubLogin) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Unavailable } {
     let fetched = try fetch_github_keys(github.issuer)
-    let now = std.sys.Clock.now()
     let count = std.sync.Shared.with_mutex(github.known, { mut known =>
+        let now = std.sys.Clock.now()
         known.being_read = false
         if fetched is .Err(_) { known.failed_at = .Some(now) }
         if fetched is .Ok(keys) {
