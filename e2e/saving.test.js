@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { everything, goFile, goTest, goVersion, outcomes, startWorld, unit, until } from "./project.js";
+import { allPassed, everything, goFile, goTest, goVersion, outcomes, startWorld, unit, until } from "./project.js";
 
 let world;
 before(async () => { world = await startWorld(); });
@@ -79,13 +79,53 @@ test("--no-skip runs everything, past Go's own cache too, and replaces what was 
   assert.equal((await world.check(at, { env })).stdout, "passed\n");
 });
 
-test("results that Go's cache replays count as complete", async () => {
+test("Go: a recorded pass has run, although Go's own cache has it; a run that records nothing uses that cache", async () => {
+  const command = ["go", "test", "./..."];
+  const cached = async (at, env) => {
+    const before = world.saved.length;
+    const { status, ran, output } = await world.run(at, { env, command });
+    assert.deepEqual([status, ran, world.saved.length], [0, [], before], output);
+    assert.match(output, /\(cached\)/);
+  };
+  for (const [suite, results] of [
+    [{ ...unit, command }, allPassed],
+    [{ ...unit, command, one_result: true }, { [JSON.stringify(command)]: "passed" }],
+  ]) {
+    const at = world.shop("", { suites: { unit: suite } });
+    assert.deepEqual((await world.run(at, { command })).ran, everything, "without a login, this only fills Go's cache");
+    await cached(at, {});
+
+    const { env } = await world.login();
+    const { status, ran, output } = await world.run(at, { env, command });
+    assert.deepEqual([status, ran, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [0, everything, results, "complete"], output);
+    assert.doesNotMatch(output, /\(cached\)/);
+    // It still is the suite of dejavu.json, for the tests and for a job that only asks.
+    assert.deepEqual((await world.run(at, { env, command })).ran, []);
+    assert.equal((await world.check(at, { env })).stdout, "passed\n");
+
+    writeFileSync(join(at.path, "new-file"), "");
+    await cached(at, env);
+  }
+});
+
+test("Go: recorded passes stay left out while the rest runs past Go's cache", async () => {
   const command = ["go", "test", "./..."];
   const at = world.shop("", { suites: { unit: { ...unit, command } } });
-  await world.run(at, { ...(await world.login()), command });
-  const { ran, output } = await world.run(at, { ...(await world.login()), command });
-  assert.deepEqual([ran, world.saved.at(-1).completion, world.saved.at(-1).results.length], [[], "complete", 5], output);
-  assert.match(output, /cached/);
+  const run = async () => world.run(at, { ...(await world.recorded(at, { "cart TestAdd": "passed" })), command });
+  for (const { ran, output } of [await run(), await run()]) {
+    assert.deepEqual(ran, everything.filter((name) => name !== "cart.TestAdd"), output);
+    assert.doesNotMatch(output, /\(cached\)/);
+  }
+});
+
+test("Go: a project's own -count stays, also one that dejavu can't record", async () => {
+  for (const [count, more, saves] of [[["-count=2"], {}, 0], [["-count", "2"], { one_result: true }, 1]]) {
+    const command = ["go", "test", ...count, "./..."];
+    const at = world.shop("", { suites: { unit: { ...unit, command, ...more } } });
+    const before = world.saved.length;
+    const { status, ran, output } = await world.run(at, { ...(await world.login()), command });
+    assert.deepEqual([status, ran, world.saved.length - before], [0, everything.flatMap((name) => [name, name]), saves], output);
+  }
 });
 
 test("with files that aren't committed, everything runs, nothing is recorded, and it says to commit", async () => {
