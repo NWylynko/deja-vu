@@ -1,6 +1,6 @@
 // What `dejavu run` saves, and what a second run then does with it.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -146,6 +146,8 @@ test("with files that aren't committed, everything runs, nothing is recorded, an
   const ways = {
     untracked: (at) => writeFileSync(join(at.path, "new-file"), ""),
     "untracked, and Git told not to show it": (at) => { at.git("config", "status.showUntrackedFiles", "no"); writeFileSync(join(at.path, "new-file"), ""); },
+    "ignored, but only on this machine": (at) => { writeFileSync(join(at.path, ".git/info/exclude"), "new-*\n"); writeFileSync(join(at.path, "new-file"), ""); },
+    "ignored by the settings of this user": (at) => { writeFileSync(`${at.path}.ignore`, "new-folder/\n"); at.git("config", "core.excludesFile", `${at.path}.ignore`); mkdirSync(join(at.path, "new-folder")); writeFileSync(join(at.path, "new-folder/file"), ""); },
     changed: (at) => writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"),
     staged: (at) => { writeFileSync(join(at.path, "new-file"), ""); at.git("add", "."); },
     "changed, and hidden from git status": (at) => { at.git("update-index", "--assume-unchanged", "go.mod"); writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"); },
@@ -304,6 +306,42 @@ test("Ctrl-C, which reaches every program at once, never records a failure or a 
   } });
   assert.equal(status, 130, output);
   assert.deepEqual(world.saved.slice(before), [], "nor a pass from the process that was stopped");
+});
+
+test("nothing is recorded when a committed link points outside the repository, or a submodule isn't checked out", async () => {
+  const tests = { "sub/cart/cart_test.go": goFile("cart", goTest("TestAdd")) };
+  const suites = { unit: { ...unit, folder: "sub" } };
+  const prices = world.project({ price: "1", "more/price": "2" });
+  const link = (target, where = "sub/price") => () => {
+    const at = world.project({ ...tests, price: "1", ".gitignore": "build/\n" }, suites);
+    symlinkSync(target, join(at.path, where));
+    return at;
+  };
+  const submodule = (change) => () => {
+    const at = world.project(tests, suites);
+    at.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", prices.path, "prices");
+    change(at);
+    return at;
+  };
+  const ways = [
+    [link("../../prices/price"), /`sub\/price`/],
+    [link("/etc/hostname"), /`sub\/price`/],
+    [link("sub/../..", "a \"b\" ü"), /`a "b" ü`/],
+    [submodule((at) => at.git("submodule", "--quiet", "deinit", "-f", "prices")), /`prices`/],
+    [link("../price"), null],
+    [link("..", "sub/all"), null],
+    [link("../build/not-there-yet"), null],
+    [submodule(() => {}), null],
+  ];
+  for (const [make, reason] of ways) {
+    const at = make();
+    at.git("add", ".");
+    at.git("commit", "-q", "--allow-empty", "-m", "more");
+    const before = world.saved.length;
+    const { status, ran, output } = await world.run(at, { ...(await world.login()), folder: "sub" });
+    assert.deepEqual([status, ran, world.saved.length - before], [0, ["cart.TestAdd"], reason ? 0 : 1], `${make}: ${output}`);
+    if (reason) assert.match(output, reason);
+  }
 });
 
 test("an interrupted run saves only the passes of packages that ended", async () => {

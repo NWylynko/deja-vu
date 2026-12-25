@@ -43,8 +43,10 @@ Passes never carry over to different code, so a line number is safe. A test with
 **Recommendation: the same Git tree, operating system, processor type and language version.**
 
 - "Operating system" means Linux, macOS or Windows, not the distribution or its version.
-- With uncommitted or untracked files, every test runs and nothing is recorded. The same goes for files that change while the tests run, and for another commit that is checked out meanwhile, also if the first one is back at the end. A file that someone edits and puts back by hand during the run goes unnoticed. Files Git ignores go unnoticed.
-  - **Git's settings on one machine can't hide a change:** files it was told not to look at, anywhere in the repository or a submodule, file modes and times it was told to ignore, and a file monitor that is wrong.
+- With uncommitted or untracked files, every test runs and nothing is recorded. The same goes for files that change while the tests run, and for another commit that is checked out meanwhile, also if the first one is back at the end. A file that someone edits and puts back by hand during the run goes unnoticed. Files that a `.gitignore` of the project names go unnoticed.
+  - **Git's settings on one machine can't hide a change:** files it was told not to look at, anywhere in the repository or a submodule, file modes and times it was told to ignore, and a file monitor that is wrong. Nor can a rule that only this machine has, in `.git/info/exclude` or someone's own settings: a file ignored that way counts as not committed.
+  - **Nothing is recorded if a committed link points outside the repository, or a submodule isn't checked out.** Git keeps only the link's text and the submodule's commit, so another checkout can have something else there. A link's own text counts, not where a chain of links ends.
+  - **Not compared:** line endings that Git changes on checkout (`core.autocrlf`), and whether Git LFS fetched a file or left its pointer. No project of ours uses either.
 - **A suite is what `dejavu.json` says.** Each project commits this file at the top of its repository. It is part of the Git tree, so for the same code a suite is always the same command:
 
   ```json
@@ -62,7 +64,8 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **`folder`** is optional, for a suite that doesn't run at the top of the repository.
   - **`"one_result": true`** records the command as one result, although `dejavu` could tell its tests apart. It is for tests that need the ones before them. Only the command's exit status counts then, so a skipped test inside it goes unnoticed.
   - **`"max_age_hours": 24`** is for tests that depend on more than the code. An older pass doesn't count, for `run` or `check`. An older failure still does.
-  - **Settings from outside,** such as `NODE_OPTIONS`, `RUSTFLAGS` or `NEXTEST_*`, are treated like `GOFLAGS`.
+  - **Settings from outside,** such as `NODE_OPTIONS`, `RUSTFLAGS` or `NEXTEST_*`, are treated like `GOFLAGS`. For Go, that includes `GODEBUG`, `GOEXPERIMENT`, and a `go.work` outside the repository.
+  - **`CGO_ENABLED` isn't compared.** It decides which Go files are built, so each project keeps it the same everywhere.
   - **The version of cargo-nextest** isn't compared. It only starts the tests; the code and Rust's version decide what they are.
   - **Without a usable file,** or for a suite it doesn't have, `run` runs the tests plainly and `check` never says that everything passed. That includes a file with a field this version doesn't know.
 - **A recorded pass has run: Go's own cached passes don't count.** Go replays a package's old result, marked `(cached)`, if its inputs look the same. It doesn't notice everything, such as another version of a program that a test starts. So when `dejavu run` is going to record, it adds `-count=1` to `go test`, also for a suite with `one_result`.
@@ -124,6 +127,7 @@ Passes never carry over to different code, so a line number is safe. A test with
   - **What can share a process with a failed test runs again too,** also if it passed. It can be the cause of the failure, by a variable it left behind for example. Left out, it would let the failed test pass, although a full run always fails.
   - **That is** a package in Go, a file in Node and Vitest, every file with `isolate: false` in Vitest, and a project in Playwright, which runs one file after another in the same process. In Rust each test has a process of its own.
   - **All other passes are still left out.** Tests can also break each other through a database or a server they share. A rerun doesn't notice that.
+  - **A failure recorded while the rerun is going** is replaced by the rerun's pass too. The test did pass on this code, and main runs every test.
 - **Interrupted:** only passes are saved, since stopping a run can cause failures. The rest run next time. A run that breaks without naming a test, such as a compile error, records no failure.
 - **A package that breaks without naming a test** records none of its tests, not even the passes. Any of them could be the cause, and leaving it out next time would hide the problem.
 - **A Node test file counts only if it reached its end.** After `process.exit(0)`, Node calls the whole file passed and leaves out its tests without a word. Nothing of that file is recorded, and the suite isn't complete. The same goes for a file without any `node:test` tests. A Rust test that ends its process is noticed too.
