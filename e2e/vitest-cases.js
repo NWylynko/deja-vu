@@ -66,7 +66,7 @@ export function vitestCases(version, folder) {
     assert.deepEqual([everything.status, everything.ran.length], [0, 5], everything.output);
   });
 
-  vitest("a failure stops the next run; --rerun runs only that, and doesn't load a file that only has passes", async () => {
+  vitest("a failure stops the next run; --rerun runs only its file, and doesn't load one that only has passes", async () => {
     const at = project({
       "cart.test.js": `mark("loads cart");\n${fine("adds")}describe("shipping", () => { beforeEach(() => mark("hook")); ${jammed("sends")} ${fine("tracks")} });\n`,
       "lib/[till] {a,b}.test.js": `mark("loads till");\n${fine("opens")}`,
@@ -83,18 +83,39 @@ export function vitestCases(version, folder) {
     assert.deepEqual([stopped.status, stopped.ran], [1, []], stopped.output);
     assert.match(stopped.output, /cart\.test\.js > shipping > sends already failed/);
     assert.equal((await world.check(at, { env })).stdout, "failed\n");
-    const only = ["counts", "hook", "loads cart", "loads t", "sends"];
+    const partly = { ...env, ...await world.passesOf(world.saved.at(-1)) };
+    const both = ["adds", "counts", "hook", "hook", "loads cart", "loads t", "sends", "tracks"];
     const failing = await run(at, { env, options: ["--rerun"] });
-    assert.deepEqual([failing.status, failing.ran], [1, only], failing.output);
+    assert.deepEqual([failing.status, failing.ran], [1, both], failing.output);
     clear();
     const rerun = await run(at, { env, options: ["--rerun"] });
-    assert.deepEqual([rerun.status, rerun.ran], [0, only], rerun.output);
-    assert.match(rerun.output, /leaving out 3 tests/);
+    assert.deepEqual([rerun.status, rerun.ran, last()[1]], [0, both, "complete"], rerun.output);
+    assert.match(rerun.output, /leaving out 1 tests/);
+    assert.equal((await world.check(at, { env })).stdout, "passed\n");
+
+    // With passes and no failure, single tests are left out too.
+    const rest = await run(at, { env: partly });
+    assert.deepEqual([rest.status, rest.ran], [0, ["counts", "hook", "loads cart", "loads t", "sends"]], rest.output);
+    assert.match(rest.output, /leaving out 3 tests/);
     // What was left out isn't a result, but its file is known to be whole now.
     assert.deepEqual(last(), [{
       "cart.test.js > shipping > sends": "passed", "cart.test.js (3 tests)": "passed", "lib/t.test.js > counts": "passed", "lib/t.test.js (1 tests)": "passed",
     }, "complete"]);
-    assert.equal((await world.check(at, { env })).stdout, "passed\n");
+  });
+
+  vitest("a rerun doesn't leave out a passed test that breaks a later one in its process", async () => {
+    for (const [what, config, ran] of [["each file has its own", "{}", ["adds", "pays"]], ["one for all files", "{ isolate: false, fileParallelism: false }", ["adds", "opens", "pays"]]]) {
+      const at = project({
+        "vitest.config.js": `export default { test: ${config} };\n`,
+        "cart.test.js": `let used = false;\ntest("adds", () => { mark("adds"); used = true; });\ntest("pays", () => { mark("pays"); if (used) throw new Error("already used"); });\n`,
+        "till.test.js": fine("opens"),
+      });
+      const { env } = await world.login();
+      assert.deepEqual((await run(at, { env })).ran, ["adds", "opens", "pays"]);
+      const rerun = await run(at, { env, options: ["--rerun"] });
+      assert.deepEqual([rerun.status, rerun.ran], [1, ran], `${what}: ${rerun.output}`);
+      assert.equal((await world.check(at, { env })).stdout, "failed\n");
+    }
   });
 
   vitest("a file's old pass doesn't hide a newer failure in it", async () => {
@@ -105,7 +126,7 @@ export function vitestCases(version, folder) {
     writeFileSync(env.OUTSIDE, "");
     assert.equal((await run(at, { env, options: ["--no-skip"] })).status, 1);
     const rerun = await run(at, { env, options: ["--rerun"] });
-    assert.deepEqual([rerun.status, rerun.ran], [1, ["pays"]], rerun.output);
+    assert.deepEqual([rerun.status, rerun.ran], [1, ["adds", "pays"]], rerun.output);
   });
 
   vitest("skipped, to-do and retried tests are never recorded, and their file is loaded again", async () => {

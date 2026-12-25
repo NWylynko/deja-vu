@@ -12,7 +12,7 @@ RUN find /usr/local/go/src \( -name testdata -type d -o -name '*_test.go' \) -pr
 # Only rustc, cargo and the standard library.
 FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS rust
 
-FROM ghcr.io/nwylynko/agentic-dev-machines/adm-code:sha-412972183b61@sha256:a0229acf266a5dd372224078104c5f714980dd564b100ef91454ec3beef1f283
+FROM ghcr.io/nwylynko/agentic-dev-machines/adm-code:sha-93d2e7aa41bd@sha256:b3d34d0b36e6eb304cb7d52d3c66b677c244b5c156c67bc66b1461768dafe5e7
 
 # No database of its own: the tests start theirs. ssl-cert makes a private key when it is installed.
 RUN apt-get update \
@@ -46,6 +46,12 @@ RUN mkdir /usr/share/doc/gitleaks \
  && tar -xzf /tmp/gitleaks.tar.gz --no-same-owner -C /usr/share/doc/gitleaks LICENSE \
  && rm /tmp/gitleaks.tar.gz
 
+# The release that action/start installs, so that agents' test results are recorded. e2e/dev-image.test.js
+# compares them. In a folder of its own, which the tests of `dejavu` leave out of PATH.
+ARG DEJAVU_VERSION=0.4.0
+ARG DEJAVU_SHA256=395827622016a199f2de474291e7c2a73c5ca5454c64e5d008f170df4a301aaf
+ADD --checksum=sha256:${DEJAVU_SHA256} --chmod=755 https://github.com/NWylynko/deja-vu/releases/download/v${DEJAVU_VERSION}/dejavu-linux-x64 /opt/dejavu/bin/dejavu
+
 ENV BLOOD_CC=clang-16 \
     BLOOD_CACHE_DIR=/var/lib/adm-scratch/cache/blood \
     BLOOD_PKG_CACHE=/opt/deja-vu/blood-packages \
@@ -54,7 +60,7 @@ ENV BLOOD_CC=clang-16 \
     RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/var/lib/adm-scratch/cache/cargo \
     CARGO_INSTALL_ROOT=/workspace/.adm/cargo \
-    PATH=/workspace/.adm/cargo/bin:/workspace/.adm/go/bin:/usr/local/cargo/bin:/usr/local/go/bin:$PATH
+    PATH=/workspace/.adm/cargo/bin:/workspace/.adm/go/bin:/usr/local/cargo/bin:/usr/local/go/bin:/opt/dejavu/bin:$PATH
 
 # Blood and its packages, outside ~ and /workspace, because a workspace's volume hides what the image
 # has there. They belong to node, so that `scripts/blood pkg update` can add to them.

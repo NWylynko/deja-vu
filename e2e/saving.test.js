@@ -1,6 +1,6 @@
 // What `dejavu run` saves, and what a second run then does with it.
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -51,7 +51,7 @@ for (const [how, again] of Object.entries({
     assert.match(stopped.output, /cart TestAdd.*already failed[^]*--rerun/);
     const attempt = { env: { ...env, ...again.more }, options: again.options };
     const rerun = await world.run(at, attempt);
-    assert.deepEqual([rerun.status, rerun.ran, world.saved.at(-1).rerun], [0, ["cart.TestAdd"], true], rerun.output);
+    assert.deepEqual([rerun.status, rerun.ran, world.saved.at(-1).rerun], [0, ["cart.TestAdd", "cart.TestAddTwo", "cart.TestRemove"], true], "its package runs, the other is left out");
     assert.equal((await world.check(at, { env })).stdout, "passed\n");
   });
 }
@@ -66,6 +66,18 @@ test("a rerun that fails again still fails, and a later pass doesn't hide it", a
   assert.equal((await world.run(at, { env, options: ["--rerun"] })).status, 1);
   await world.record(at, repository, { "cart TestAdd": "passed" });
   assert.deepEqual((({ status, ran }) => [status, ran])(await world.run(at, { env })), [1, []], "the failure stands");
+});
+
+test("Go: a rerun doesn't leave out a passed test that breaks a later one in its package", async () => {
+  const at = world.project({
+    "cart/cart_test.go": goFile("cart", "var used bool\n" + goTest("TestAdd", "used = true") + goTest("TestPay", `if used { t.Fatal("already used") }`)),
+    "till/till_test.go": goFile("till", goTest("TestAdd")),
+  });
+  const { env } = await world.login();
+  assert.deepEqual((await world.run(at, { env })).ran, ["cart.TestAdd", "cart.TestPay", "till.TestAdd"]);
+  const rerun = await world.run(at, { env, options: ["--rerun"] });
+  assert.deepEqual([rerun.status, rerun.ran], [1, ["cart.TestAdd", "cart.TestPay"]], rerun.output);
+  assert.equal((await world.check(at, { env })).stdout, "failed\n");
 });
 
 test("--no-skip runs everything, past Go's own cache too, and replaces what was recorded", async () => {
@@ -137,11 +149,31 @@ test("with files that aren't committed, everything runs, nothing is recorded, an
     changed: (at) => writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"),
     staged: (at) => { writeFileSync(join(at.path, "new-file"), ""); at.git("add", "."); },
     "changed, and hidden from git status": (at) => { at.git("update-index", "--assume-unchanged", "go.mod"); writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"); },
+    "made executable, and Git told not to compare that": (at) => { at.git("config", "core.fileMode", "false"); chmodSync(join(at.path, "go.mod"), 0o755); },
+    "changed, and Git's file monitor says that nothing did": (at) => {
+      writeFileSync(`${at.path}.monitor`, "#!/bin/sh\nprintf 'nothing\\0'\n", { mode: 0o755 });
+      at.git("config", "core.fsmonitor", `${at.path}.monitor`);
+      at.git("update-index", "--fsmonitor");
+      at.git("status");
+      writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n");
+    },
+    "changed, with its old size and time, and Git told not to look further": async (at) => {
+      // Git compares what is in a file that is as new as its index, so this one has to be older.
+      const file = join(at.path, "go.mod"), old = new Date(Date.now() - 100_000);
+      utimesSync(file, old, old);
+      at.git("config", "core.trustctime", "false");
+      at.git("status");
+      // It compares whole seconds.
+      const looked = Date.now();
+      await until(() => Date.now() - looked > 1000);
+      writeFileSync(file, "module example.com/shop\n\ngo 1.26\n");
+      utimesSync(file, old, old);
+    },
   };
   for (const [how, change] of Object.entries(ways)) {
     const at = world.shop();
     const { env } = await world.recorded(at, { "cart TestAdd": "passed", "till TestPay": "failed" });
-    change(at);
+    await change(at);
     const before = world.saved.length;
     const { status, ran, output } = await world.run(at, { env });
     assert.deepEqual([status, ran, world.saved.length], [0, everything, before], `${how}: ${output}`);
@@ -157,6 +189,32 @@ test("nothing is recorded when files change while the tests run", async () => {
   assert.match(output, /left-behind/);
 });
 
+test("nothing is recorded when another commit was checked out while the tests ran, also if the first one is back", async () => {
+  const wait = (path) => `for { if _, err := os.Stat(os.Getenv("OUTSIDE") + "${path}"); err == nil { break }; time.Sleep(20 * time.Millisecond) }`;
+  const at = world.project({
+    "cart/cart_test.go": goFile("cart", goTest("TestAdd", `${wait("fixed")}; price, _ := os.ReadFile("../price"); mark("read"); ${wait("back")}; if string(price) != "1" { t.Fatal("wrong price") }`), ["time"]),
+    price: "2",
+  });
+  at.git("checkout", "-q", "-b", "fix");
+  writeFileSync(join(at.path, "price"), "1");
+  at.git("commit", "-qam", "fix");
+  at.git("checkout", "-q", "agent/cart");
+  const { env } = await world.login();
+  const OUTSIDE = `${at.path}.`;
+  const marked = (name) => until(() => existsSync(at.marks) && world.seen(at).includes(name));
+  const before = world.saved.length;
+  const { status, output } = await world.run(at, { env: { ...env, OUTSIDE }, during: async () => {
+    await marked("cart.TestAdd");
+    at.git("checkout", "-q", "fix");
+    writeFileSync(`${OUTSIDE}fixed`, "");
+    await marked("cart.read");
+    at.git("checkout", "-q", "agent/cart");
+    writeFileSync(`${OUTSIDE}back`, "");
+  } });
+  assert.deepEqual([status, world.saved.length], [0, before], output);
+  assert.match(output, /the code changed while the tests ran/);
+});
+
 test("Go: skipped tests, skipped subtests and tests that share a name", async () => {
   const at = world.project({
     "cart/cart_test.go": goFile("cart", goTest("TestAdd", `t.Run("one", func(t *testing.T) {}); t.Run("two", func(t *testing.T) { t.Run("deep", func(t *testing.T) { t.Skip() }) })`) + goTest("TestLater", "t.Skip()") + goTest("TestParts", `t.Run("one", func(t *testing.T) {})`)),
@@ -168,7 +226,7 @@ test("Go: skipped tests, skipped subtests and tests that share a name", async ()
   assert.deepEqual(outcomes(world.saved.at(-1)), { "cart TestParts": "passed", "till TestAdd": "passed", "till TestParts": "failed" });
   assert.equal(world.saved.at(-1).completion, "incomplete");
   const again = await world.run(at, { env, options: ["--rerun"] });
-  assert.deepEqual(again.ran, ["cart.TestAdd", "cart.TestLater", "till.TestParts"], again.output);
+  assert.deepEqual(again.ran, ["cart.TestAdd", "cart.TestLater", "till.TestAdd", "till.TestParts"], again.output);
 });
 
 test("Go: a panic halfway names its test; the ones after it have no result", async () => {
@@ -245,20 +303,37 @@ test("Ctrl-C, which reaches every program at once, never records a failure or a 
     process.kill(-script.pid, "SIGINT");
   } });
   assert.equal(status, 130, output);
-  for (const run of world.saved.slice(before)) assert.deepEqual([run.completion, outcomes(run)], ["interrupted", { "cart TestA": "passed" }]);
+  assert.deepEqual(world.saved.slice(before), [], "nor a pass from the process that was stopped");
 });
 
-test("an interrupted run saves only its passes", async () => {
-  const at = world.project({ "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestB", "t.Error()") + goTest("TestC", "time.Sleep(time.Hour)") + goTest("TestD"), ["time"]) });
+test("an interrupted run saves only the passes of packages that ended", async () => {
+  const at = world.project({
+    "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestB", "t.Error()") + goTest("TestC", "time.Sleep(time.Hour)") + goTest("TestD"), ["time"]),
+    "till/till_test.go": goFile("till", goTest("TestPay")),
+  });
   const { env } = await world.login();
   const { status, output } = await world.run(at, { env, during: async (script) => {
-    await until(() => existsSync(at.marks) && world.seen(at).includes("cart.TestC"));
+    let shown = "";
+    script.stdout.on("data", (text) => { shown += text; });
+    await until(() => shown.includes("ok  \texample.com/shop/till") && world.seen(at).includes("cart.TestC"));
     script.kill("SIGTERM");
   } });
   assert.equal(status, 130, output);
   const run = world.saved.at(-1);
-  assert.deepEqual([run.tree, run.completion, outcomes(run)], [at.tree, "interrupted", { "cart TestA": "passed" }], output);
+  assert.deepEqual([run.tree, run.completion, outcomes(run)], [at.tree, "interrupted", { "till TestPay": "passed" }], output);
   assert.equal((await world.check(at, { env })).stdout, "run\n");
+});
+
+test("Go: after an interrupted run, a test that breaks a later one in its package isn't left out", async () => {
+  const at = world.project({ "cart/cart_test.go": goFile("cart", `var full bool\n${goTest("TestA", "full = true")}${goTest("TestB", `if os.Getenv("SLOW") != "" { time.Sleep(time.Hour) }`)}${goTest("TestC", `if full { t.Fatal("wrong total") }`)}`, ["time"]) });
+  const { env } = await world.login();
+  const stopped = await world.run(at, { env: { ...env, SLOW: "1" }, during: async (script) => {
+    await until(() => existsSync(at.marks) && world.seen(at).includes("cart.TestB"));
+    script.kill("SIGTERM");
+  } });
+  assert.equal(stopped.status, 130, stopped.output);
+  const next = await world.run(at, { env });
+  assert.deepEqual([next.status, next.ran], [1, ["cart.TestA", "cart.TestB", "cart.TestC"]], next.output);
 });
 
 test("a service that can't save, or is slow, changes nothing about the result", async (t) => {
