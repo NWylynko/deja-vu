@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The same image as in contract.yml, which explains this.
     container:
-      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4b7ec3004c8c@sha256:b93e8c22bba402b3284c5d37ccc2dd143e98feeb67ea8a0bc3218df179a588d3
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-eef208400d78@sha256:4c1ae7ebc24a48c303fb547d1cce41e0ec1f04a3bcbf83739f3c8e58b5d20ab3
       options: --init
     timeout-minutes: 20
     defaults:
@@ -42,7 +42,7 @@ jobs:
           newest="$(objdump -T build/dejavu | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
           echo "$newest"
           test "$(printf '%s\n' "$newest" GLIBC_2.36 | sort -V | tail -1)" = GLIBC_2.36
-      # Without `dejavu`, so every test runs.
+      # e2e/run-suite never uses `dejavu` here, so every test runs.
       - run: npm test
         working-directory: e2e
       - run: |

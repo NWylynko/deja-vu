@@ -46,13 +46,13 @@ jobs:
           echo "release=$answer" >> "$GITHUB_OUTPUT"
           [ "$answer" = yes ] || echo "Nothing to release: \`latest\` already has \`$GITHUB_SHA\` or something newer." >> "$GITHUB_STEP_SUMMARY"
 
-  # Never installs `dejavu`, so nothing is left out. contract.yml explains the image and the users.
+  # e2e/run-suite never uses `dejavu` here, so nothing is left out. contract.yml explains the image and the users.
   test:
     needs: pick
     if: needs.pick.outputs.release == 'yes'
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4b7ec3004c8c@sha256:b93e8c22bba402b3284c5d37ccc2dd143e98feeb67ea8a0bc3218df179a588d3
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-eef208400d78@sha256:4c1ae7ebc24a48c303fb547d1cce41e0ec1f04a3bcbf83739f3c8e58b5d20ab3
       options: --init
     timeout-minutes: 20
     permissions:

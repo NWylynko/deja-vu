@@ -13,13 +13,14 @@ permissions:
 # published later changes what runs here. "The dev image" in AGENTS.md says who updates it.
 #
 # A pull request leaves out the tests that Déjà vu knows have passed on its commit. main runs them all,
-# and publishes nothing: service-release.yml does that. See "Déjà vu on its own tests" in AGENTS.md.
+# because e2e/run-suite uses `dejavu` only for a pull request. It publishes nothing: service-release.yml
+# does that. See "Déjà vu on its own tests" in AGENTS.md.
 jobs:
   # `contract` is meant to be a required check. Renaming it blocks every PR.
   contract:
     runs-on: ubuntu-24.04
     container: &dev-image
-      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-4b7ec3004c8c@sha256:b93e8c22bba402b3284c5d37ccc2dd143e98feeb67ea8a0bc3218df179a588d3
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-eef208400d78@sha256:4c1ae7ebc24a48c303fb547d1cce41e0ec1f04a3bcbf83739f3c8e58b5d20ab3
       options: --init # stops what a test leaves behind, as in a workspace
     timeout-minutes: 10
     permissions: &with-login
@@ -38,8 +39,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       # Installs a released `dejavu`, never the one built here, and fails at once if a test already failed
-      # on this commit. After any other answer, or none, the job goes on. Without it, every test runs.
-      - uses: NWylynko/deja-vu@57ee9193b2e4f3e8a36d361ea7560b70bd98ceef # main on 2026-12-24, installs dejavu 0.3.0
+      # on this commit. After any other answer, or none, the job goes on.
+      - uses: NWylynko/deja-vu@5d6b917ccfd33ef75bc1789414b4690fd23238fd # main on 2026-12-25, installs dejavu 0.4.0
         if: github.event_name == 'pull_request'
         with:
           suites: contract
@@ -72,7 +73,7 @@ jobs:
     defaults: *without-login
     steps:
       - *checkout
-      - uses: NWylynko/deja-vu@57ee9193b2e4f3e8a36d361ea7560b70bd98ceef # main on 2026-12-24, installs dejavu 0.3.0
+      - uses: NWylynko/deja-vu@5d6b917ccfd33ef75bc1789414b4690fd23238fd # main on 2026-12-25, installs dejavu 0.4.0
         if: github.event_name == 'pull_request'
         with:
           suites: e2e,service-image

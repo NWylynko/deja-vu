@@ -68,7 +68,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 
 **What else always runs:** `scripts/blood check` and the build. They aren't tests.
 
-- **In a workspace,** put the `dejavu` release that `contract.yml` installs on `PATH`, and set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
+- **In a workspace on the dev image,** `dejavu` is installed. Set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
 - **All of it takes about 9 minutes in a workspace with two processors,** because two files run at a time, also in CI. The number is in `dejavu.json` and `e2e/run-tests`. Node alone would take one there, and three made a test run out of time. The tests mostly compute, so what makes them faster is less work: each start of Playwright costs a second.
 - **main, tags and releases run every test,** also with `dejavu` installed. On GitHub, `e2e/run-suite` uses it only for a pull request, and otherwise runs the plain command. So also run a new suite of our own through `run-suite`. A test runs each workflow's commands with every result already recorded.
 - **Each command makes everything again that Git ignores and its tests use,** `node_modules/` and `build/`, because `dejavu` can't see that they are old. Add to `e2e/prepare` whatever else the tests start to use. Blood checks `.blood/` against `package.lock` itself.
@@ -83,7 +83,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 
 1. If the service is down or its answer makes no sense, do nothing: every test runs.
 2. If it remembers a failure that wasn't the code's fault, use "Re-run jobs". That runs the failed tests again, and the new result replaces the old one.
-3. If that isn't enough, for example because the action breaks or a recorded pass is wrong, remove the action's step from `contract` and `service-and-command` in the same pull request. Then nothing is asked and every test runs. It needs the `workflows-reviewed` label. Put the step back once the repair is released.
+3. If that isn't enough, for example because the action breaks or a recorded pass is wrong, take away the login: remove `id-token: write` from `contract.yml` in the same pull request, and the line in `e2e/own-tests.test.js` that expects it. Then nothing can be asked and every test runs. Removing the action's steps isn't enough, because the dev image has `dejavu` too. It needs the `workflows-reviewed` label. Put the login back once the repair is released.
 
 ### The dev image
 
@@ -118,7 +118,7 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 - **The `action` checks aren't part of a release.** They test the action and an image that is already published, and run on main after each merge.
 - **GitHub can start a scheduled run late or drop it,** and turns the schedule off after 60 days without activity in the repository. Turn it on again on the workflow's page.
 
-**The command** has its own releases, and the schedule never makes one. To release it, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own. That pull request also changes both in `dev-image/Dockerfile`, or a test fails. That pull request also changes the version that `.github/workflows/action.yml` expects, so it needs the `workflows-reviewed` label.
+**The command** has its own releases, and the schedule never makes one. To release it, change `VERSION` in `command/main.blood`, merge, and push the tag `v` plus that version on `main`. Only the maintainer does this. `release.yml` tests it, and publishes `dejavu-linux-x64` and `SHA256SUMS`. Projects get it once `action/start` names the new version and its checksum, in a pull request of its own. That pull request also changes both in `dev-image/Dockerfile`, or a test fails, and the version that `.github/workflows/action.yml` expects, so it needs the `workflows-reviewed` label.
 
 ### Pull requests
 
