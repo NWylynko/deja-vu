@@ -149,6 +149,8 @@ Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/`
 - **Set time limits on Postgres yourself.** The `pg` package limits only connecting. `service/database.blood` does it.
 - **Read the clock while holding the lock** if you subtract a time that the lock guards. Another thread can store a later one first, and an unsigned number below zero ends the whole program.
 - **Check that a text is ASCII before you slice it by bytes.** A slice through the middle of a character ends the whole program too.
+- **An answer from `check_head` closes the connection,** even a 401. Refuse a request without a body in the worker instead, or connections that stay open get cut off.
+- **Blood's HTTP server reads each body into memory and has no limit across connections.** `service/body_budget.blood` adds one. It never learns when a body stops halfway, so that room comes back only once Blood has surely ended the request.
 - `std.url.push_query` doesn't write the `?` or `&`.
 - Never build from a `.blood/` folder that came from elsewhere. Git ignores ours.
 - To move to another Blood release, change its version and checksum in `scripts/blood`, run `scripts/blood pkg update`, and read its `UPGRADE.md`. Nothing upgrades by itself.
