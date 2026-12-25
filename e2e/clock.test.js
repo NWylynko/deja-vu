@@ -1,4 +1,4 @@
-// Rules about time, each with its own service, side by side. One of them only waits, for a minute. Node goes by the
+// Rules about time, each with its own service, side by side. Two of them only wait, for a minute. Node goes by the
 // names of the files, and this one comes early, so that others run next to it instead of after it.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -46,6 +46,25 @@ suite("waiting", { concurrency: true }, () => {
       running.issuer.answer();
       while (!running.log.join("").includes("GitHub's keys are read")) await new Promise((resolve) => setTimeout(resolve, 20));
       assert.equal((await running.call("GET", lookUp, { token: running.issuer.token(repository) })).status, 200);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  test("a key that GitHub adds works within a minute of the last reading, and the withdrawn one stops then", async () => {
+    const running = await startService();
+    try {
+      const repository = running.addRepository();
+      const logIn = async (kid = "test-key-1") => (await running.call("GET", lookUp, { token: running.issuer.token(repository, { header: { kid } }) })).status;
+      assert.equal(await logIn(), 200);
+      const started = Date.now();
+      running.issuer.publishes = "test-key-2";
+      // The keys were read just now, so an unknown ID doesn't make the service ask GitHub again yet.
+      assert.deepEqual([await logIn("test-key-2"), await logIn()], [401, 200]);
+      while (await logIn("test-key-2") !== 200) await new Promise((resolve) => setTimeout(resolve, 1000));
+      const waited = Date.now() - started;
+      assert.ok(waited > 55_000 && waited < 66_000, `it took ${waited} ms`);
+      assert.equal(await logIn(), 401);
     } finally {
       await running.stop();
     }

@@ -20,8 +20,8 @@ const run = (results, more = {}) => ({
 });
 const result = (name, outcome = "passed") => ({ name, outcome, milliseconds: 1 });
 const many = (count) => Array.from({ length: count }, (_, n) => result(`example.com/shop/cart Test${n}`));
-const outcomes = async (repository, tree = code.tree) => {
-  const { status, body } = await lookUp(running.issuer.token(repository), { ...code, tree });
+const outcomes = async (repository, tree = code.tree, login = {}) => {
+  const { status, body } = await lookUp(running.issuer.token(repository, login), { ...code, tree });
   assert.equal(status, 200);
   return Object.fromEntries(body.results.map(({ name, outcome }) => [name, outcome]));
 };
@@ -53,6 +53,21 @@ test("a token that was altered, malformed or extended is refused", async () => {
     const answer = await lookUp(token);
     assert.equal(answer.status, 401, what);
     assert.equal(answer.body.code, "unauthorized", what);
+  }
+});
+
+test("GitHub's times count with 60 seconds to spare and no more, and only the ID says which repository it is", async () => {
+  const repository = running.addRepository("example/renamed");
+  const other = running.addRepository("example/other");
+  await running.saveRun(repository, run([result("mine")]));
+  await running.saveRun(other, run([result("theirs")]));
+  const status = async (options) => (await lookUp(running.issuer.token(repository, options))).status;
+  assert.deepEqual(
+    [await status({ expiresIn: -50 }), await status({ expiresIn: -70 }), await status({ validIn: 50 }), await status({ validIn: 70, expiresIn: 600 })],
+    [200, 401, 200, 401]);
+  // A repository renamed on GitHub, or a token that names another listed one: the ID decides.
+  for (const name of ["example/new-name", "example/other"]) {
+    assert.deepEqual(await outcomes(repository, code.tree, { claims: { repository: name } }), { mine: "passed" }, name);
   }
 });
 
@@ -167,6 +182,24 @@ test("many runs saved at once give the same result as one after the other", asyn
     await running.saveRun(repository, run(names.map((name) => result(name)), { tree, rerun: true }));
     assert.deepEqual(await outcomes(repository, tree), Object.fromEntries(names.map((name) => [name, "passed"])));
   }
+});
+
+test("a lookup while a large run is being saved sees all of it or none of it", async () => {
+  const token = running.createToken(running.addRepository());
+  const size = 20_000;
+  let saved = false;
+  const saving = running.call("POST", "/v1/runs", { token, body: JSON.stringify(run(many(size))) }).finally(() => { saved = true; });
+  const seen = new Set();
+  while (!saved) {
+    const { status, body } = await lookUp(token);
+    assert.equal(status, 200);
+    seen.add(`${body.results.length} ${body.complete}`);
+  }
+  assert.equal((await saving).status, 201);
+  const after = (await lookUp(token)).body;
+  seen.add(`${after.results.length} ${after.complete}`);
+  assert.ok(seen.has("0 false"), "no lookup came before the save ended");
+  assert.deepEqual([...seen].filter((answer) => answer !== "0 false"), [`${size} true`]);
 });
 
 test("a run is removed a day after its branch, or after 30 days, with every run for the same code", async () => {
