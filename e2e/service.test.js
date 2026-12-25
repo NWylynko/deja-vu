@@ -96,6 +96,17 @@ test("requests that bend the contract are refused, and nothing is saved", async 
   assert.deepEqual(await outcomes(repository), {});
 });
 
+test("a language with letters other than ASCII is refused, for saving and for looking up", async () => {
+  const repository = running.addRepository();
+  const token = running.createToken(repository);
+  for (const language of ["é@1", "日本@1", "gö@1", "go@é", "go@日", "go@1é", "é"]) {
+    const save = await running.call("POST", "/v1/runs", { token, body: JSON.stringify(run([result("a b")], { environment: { os: "linux", arch: "x64", language } })) });
+    const found = await lookUp(token, { ...code, language });
+    assert.deepEqual([save.status, save.body.code, found.status, found.body.code], [400, "invalid_request", 400, "invalid_request"], language);
+  }
+  assert.deepEqual(await outcomes(repository), {});
+});
+
 test("the longest names, titles and branches the contract allows are kept", async () => {
   const repository = running.addRepository();
   const token = running.createToken(repository);
@@ -305,6 +316,35 @@ test("many lookups, in a row and at once, all get their own answer", async (t) =
   t.diagnostic(`4500 lookups of 200 results in ${Date.now() - started} ms; memory ${settled} kB, then ${grown} kB more`);
   assert.equal(running.service.exitCode, null);
   assert.ok(grown < 20_000, `memory grew by ${grown} kB`);
+});
+
+test("many wrong logins at once, over connections that stay open, are all refused, and right ones are answered", async () => {
+  const token = running.createToken(running.addRepository());
+  const path = `/v1/results?${new URLSearchParams(code)}`;
+  const requests = 10_000;
+  let sent = 0, address;
+  const refused = [];
+  const caller = async () => {
+    const socket = connect(Number(new URL(running.url).port), "127.0.0.1");
+    await once(socket, "connect");
+    while (sent < requests) {
+      // An address is blocked after 100 failed logins, and nothing is counted for it then.
+      if (sent++ % 90 === 0) address = randomUUID();
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nX-Test-Client-Address: ${address}\r\nAuthorization: Bearer dejavu_wrong\r\n\r\n`);
+      let answer = "";
+      while (!answer.endsWith("}")) {
+        const [part] = await Promise.race([once(socket, "data"), once(socket, "close").then(() => { throw new Error("the service closed the connection"); })]);
+        answer += part;
+      }
+      refused.push(Number(answer.split(" ")[1]));
+    }
+    socket.destroy();
+  };
+  const right = async () => { while (sent < requests) assert.equal((await lookUp(token)).status, 200); };
+  await Promise.all([right(), ...Array.from({ length: 32 }, caller)]);
+  assert.equal(refused.length, requests);
+  assert.deepEqual([...new Set(refused)].filter((status) => status !== 401 && status !== 429), []);
+  assert.equal(running.service.exitCode, null);
 });
 
 test("without Postgres it answers 503, and it recovers as soon as Postgres is back", async () => {
