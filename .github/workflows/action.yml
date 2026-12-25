@@ -83,7 +83,7 @@ jobs:
 
       - name: Start the service
         env:
-          IMAGE: ghcr.io/nwylynko/deja-vu-service@sha256:931a06c138e32df21f28a0e07a0d29ea960e5e6f4aa1861228bfe9526f02bbb4
+          IMAGE: ghcr.io/nwylynko/deja-vu-service@sha256:ebeda17a1014bace0ccdae9a9a8a99ae13121e19d6034c8e98826312d38f2105
           REPOSITORY_ID: ${{ github.repository_id }}
         run: |
           docker run --detach --name service --network host \
@@ -114,14 +114,31 @@ jobs:
       - name: Everything has passed, so nothing runs
         run: ./expect 0 ""
 
+      # `dejavu` only logs a save that is refused, so without this the job could stay green.
+      - name: GitHub's login saved both runs, under this job's own branch
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          saved="$(psql --host 127.0.0.1 --username postgres --tuples-only --no-align --set "branch=$BRANCH" \
+            <<<"select count(*), count(*) filter (where branch = :'branch') from runs")"
+          echo "saved, and under this branch: $saved"
+          test "$saved" = "2|2"
+
+      # Only the event `delete` may do this, so here it must fail, and for that reason.
       - uses: ./deja-vu/deleted-branch
+        id: deleted-branch
+        continue-on-error: true
         with:
           branch: ${{ github.head_ref || github.ref_name }}
-      - name: Every run of this branch is marked
+      - name: The service refused to mark the branch as deleted, and no run is marked
+        env:
+          OUTCOME: ${{ steps.deleted-branch.outcome }}
         run: |
-          runs="$(psql --host 127.0.0.1 --username postgres --tuples-only --no-align \
-            --command "select count(*) > 0 and bool_and(branch_deleted_at is not null) from runs")"
-          test "$runs" = t
+          test "$OUTCOME" = failure
+          docker logs service 2>&1 | grep -Fx 'forbidden: A GitHub login can mark a branch as deleted only from the event `delete`.'
+          marked="$(psql --host 127.0.0.1 --username postgres --tuples-only --no-align \
+            --command "select count(*) from runs where branch_deleted_at is not null")"
+          test "$marked" = 0
 
       - name: The action's answers
         env:
