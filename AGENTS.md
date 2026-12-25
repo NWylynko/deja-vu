@@ -147,6 +147,8 @@ Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/`
 - **"unsupported effects"** on an OpenSSL handle means its field isn't `priv`.
 - **Refuse half a surrogate pair in JSON yourself,** such as `\ud83d` alone. `as_str` turns it into another character, and `as_str_raw` accepts it, whatever its documentation says.
 - **Set time limits on Postgres yourself.** The `pg` package limits only connecting. `service/database.blood` does it.
+- **Read the clock while holding the lock** if you subtract a time that the lock guards. Another thread can store a later one first, and an unsigned number below zero ends the whole program.
+- **Check that a text is ASCII before you slice it by bytes.** A slice through the middle of a character ends the whole program too.
 - `std.url.push_query` doesn't write the `?` or `&`.
 - Never build from a `.blood/` folder that came from elsewhere. Git ignores ours.
 - To move to another Blood release, change its version and checksum in `scripts/blood`, run `scripts/blood pkg update`, and read its `UPGRADE.md`. Nothing upgrades by itself.
