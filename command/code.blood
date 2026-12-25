@@ -2,10 +2,18 @@
 namespace dejavu
 
 @derive(Eq)
-pub struct Code { tree: str, commit: str }
+pub struct Code {
+    tree: str, commit: str,
+    /// Git's log of what was checked out here. If it grew while the tests ran, they can have seen other
+    /// code, also when this commit is back.
+    checkouts: str,
+}
 
 /// Fails if any file isn't exactly as committed, except the ones Git ignores.
 pub fn committed_code() -> Code needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let log = output_of(["git", "rev-parse", "--git-path", "logs/HEAD"])?.trim()
+    // A repository can be told to keep no such log.
+    let checkouts = std.sys.Fs.read_text(log) catch { _ => "" }
     // Settings on this machine can hide a change: a file's mode, its time, or what a file monitor says.
     let changes = output_of([
         "git", "--no-optional-locks", "-c", "core.fileMode=true", "-c", "core.fsmonitor=false", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
@@ -21,7 +29,7 @@ pub fn committed_code() -> Code needs { std.sys.Process, std.sys.Env, std.sys.Fs
     }
     let ids = output_of(["git", "rev-parse", "HEAD^{tree}", "HEAD"])?.lines()
     if ids.len() != 2 { fail Doubt { reason: "Git doesn't name the commit" } }
-    Code { tree: ids[0].clone(), commit: ids[1].clone() }
+    Code { tree: ids[0].clone(), commit: ids[1].clone(), checkouts }
 }
 
 /// The folder we are in, from the top of the repository.

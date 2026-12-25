@@ -177,6 +177,32 @@ test("nothing is recorded when files change while the tests run", async () => {
   assert.match(output, /left-behind/);
 });
 
+test("nothing is recorded when another commit was checked out while the tests ran, also if the first one is back", async () => {
+  const wait = (path) => `for { if _, err := os.Stat(os.Getenv("OUTSIDE") + "${path}"); err == nil { break }; time.Sleep(20 * time.Millisecond) }`;
+  const at = world.project({
+    "cart/cart_test.go": goFile("cart", goTest("TestAdd", `${wait("fixed")}; price, _ := os.ReadFile("../price"); mark("read"); ${wait("back")}; if string(price) != "1" { t.Fatal("wrong price") }`), ["time"]),
+    price: "2",
+  });
+  at.git("checkout", "-q", "-b", "fix");
+  writeFileSync(join(at.path, "price"), "1");
+  at.git("commit", "-qam", "fix");
+  at.git("checkout", "-q", "agent/cart");
+  const { env } = await world.login();
+  const OUTSIDE = `${at.path}.`;
+  const marked = (name) => until(() => existsSync(at.marks) && world.seen(at).includes(name));
+  const before = world.saved.length;
+  const { status, output } = await world.run(at, { env: { ...env, OUTSIDE }, during: async () => {
+    await marked("cart.TestAdd");
+    at.git("checkout", "-q", "fix");
+    writeFileSync(`${OUTSIDE}fixed`, "");
+    await marked("cart.read");
+    at.git("checkout", "-q", "agent/cart");
+    writeFileSync(`${OUTSIDE}back`, "");
+  } });
+  assert.deepEqual([status, world.saved.length], [0, before], output);
+  assert.match(output, /the code changed while the tests ran/);
+});
+
 test("Go: skipped tests, skipped subtests and tests that share a name", async () => {
   const at = world.project({
     "cart/cart_test.go": goFile("cart", goTest("TestAdd", `t.Run("one", func(t *testing.T) {}); t.Run("two", func(t *testing.T) { t.Run("deep", func(t *testing.T) { t.Skip() }) })`) + goTest("TestLater", "t.Skip()") + goTest("TestParts", `t.Run("one", func(t *testing.T) {})`)),
