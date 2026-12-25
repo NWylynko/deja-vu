@@ -81,6 +81,10 @@ pub fn PlaywrightTest.runs(playwright: PlaywrightTest, name: str) -> bool {
     in_projects && in_files
 }
 
+/// `[desktop]` for `[desktop] cart.spec.ts › adds`, or nothing. Playwright runs the files of a project in
+/// the same processes.
+pub fn project_of(name: str) -> str { if name.starts_with("[") { name.split("] ")[0].clone() } else { "" } }
+
 /// No character that means something else in a regular expression, except the dot.
 priv fn is_plain(filter: str) -> bool {
     for i in 0..filter.len() {

@@ -63,7 +63,7 @@ export default class {
 
   onInit(vitest) {
     this.vitest = vitest;
-    const passed = JSON.parse(readFileSync(inFolder("passed.json"), "utf8"));
+    const passed = this.apartFromFailed(JSON.parse(readFileSync(inFolder("passed.json"), "utf8")));
     const perFile = new Map();
     for (const name of passed) {
       const end = name.indexOf(" > ");
@@ -86,6 +86,14 @@ export default class {
     sequence.sequencer = class extends sequence.sequencer {
       sort(specs) { return super.sort(specs.filter((spec) => !isWhole(spec))); }
     };
+  }
+  /** With `isolate: false`, files share a process, and a passed test in one can be why a test in another failed. */
+  apartFromFailed(passed) {
+    const together = this.vitest.projects.filter((project) => project.config.isolate === false);
+    const isTogether = (name) => together.some((project) => (project.name ? name.startsWith(`|${project.name}| `) : !name.startsWith("|")));
+    if (!JSON.parse(readFileSync(inFolder("failed.json"), "utf8")).some(isTogether)) return passed;
+    console.log("dejavu: the files share a process with a test that failed, so all of them run");
+    return passed.filter((name) => !isTogether(name));
   }
   unknown(leavesOut) {
     const { version, config, projects } = this.vitest;

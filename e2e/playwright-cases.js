@@ -86,7 +86,7 @@ export function playwrightCases(version, folder) {
     assert.deepEqual([everything.status, everything.ran.length], [0, 7], everything.output);
   });
 
-  playwright("a failure stops the next run; --rerun runs only that, and a serial group whole or not at all", async () => {
+  playwright("a failure stops the next run; --rerun runs its project, and a serial group runs whole or not at all", async () => {
     const serial = (name, body) => `test.describe("${name}", () => { test.describe.configure({ mode: "serial" }); ${body} });\n`;
     const at = project({
       // As text, `sends > parcels` would also mean the group, and `sends` everything in it.
@@ -103,14 +103,33 @@ export function playwrightCases(version, folder) {
     assert.deepEqual([stopped.status, stopped.ran], [1, []], stopped.output);
     assert.match(stopped.output, /cart\.spec\.js › sends already failed/);
     assert.equal((await world.check(at, { env })).stdout, "failed\n");
+    const partly = { ...env, ...await world.passesOf(world.saved.at(-1)) };
     clear();
     const rerun = await run(at, { env, options: ["--rerun"] });
-    assert.deepEqual([rerun.status, rerun.ran], [0, ["alarms", "locks", "parcels", "sends"]], rerun.output);
-    assert.match(rerun.output, /leaving out 5 tests/);
+    assert.deepEqual([rerun.status, rerun.ran.length, last()[1]], [0, 9, "complete"], rerun.output);
+    assert.equal((await world.check(at, { env })).stdout, "passed\n");
+
+    // With passes and no failure, single tests are left out too.
+    const rest = await run(at, { env: partly });
+    assert.deepEqual([rest.status, rest.ran], [0, ["alarms", "locks", "parcels", "sends"]], rest.output);
+    assert.match(rest.output, /leaving out 5 tests/);
     assert.deepEqual(last(), [{
       "cart.spec.js › sends": "passed", "cart.spec.js › sends › parcels": "passed", "till.spec.js › night › locks": "passed", "till.spec.js › night › inner › alarms": "passed",
     }, "complete"]);
-    assert.equal((await world.check(at, { env })).stdout, "passed\n");
+  });
+
+  playwright("a rerun doesn't leave out a passed test that breaks another file of its project, which has the same process", async () => {
+    const at = project({
+      ...config(`projects: [{ name: "shop", testMatch: "*.spec.js" }, { name: "alone", testMatch: "alone.js" }]`),
+      "a.spec.js": `test("adds", () => { mark("adds"); globalThis.used = true; });\n`,
+      "b.spec.js": `test("pays", () => { mark("pays"); if (globalThis.used) throw new Error("already used"); });\n`,
+      "alone.js": `${head}${fine("stands")}`,
+    });
+    const { env } = await world.login();
+    assert.deepEqual((await run(at, { env })).ran, ["adds", "pays", "stands"]);
+    const rerun = await run(at, { env, options: ["--rerun"] });
+    assert.deepEqual([rerun.status, rerun.ran], [1, ["adds", "pays"]], rerun.output);
+    assert.equal((await world.check(at, { env })).stdout, "failed\n");
   });
 
   playwright("skipped, fixme, flaky and doubtful tests are never recorded, and run again with their serial group", async () => {
@@ -145,7 +164,7 @@ test.describe("serial", () => { test.describe.configure({ mode: "serial" }); ${f
       assert.deepEqual([first.status, first.ran, ...last()], [1, ["blamed", "early", "opens"], { "cart.spec.js › blamed": "failed", "till.spec.js › opens": "passed" }, "incomplete"], `${what}: ${first.output}`);
       clear();
       const rerun = await run(at, { env, options: ["--rerun"] });
-      assert.deepEqual([rerun.status, rerun.ran, last()[1]], [0, ["blamed", "early"], "complete"], `${what}: ${rerun.output}`);
+      assert.deepEqual([rerun.status, rerun.ran, last()[1]], [0, ["blamed", "early", "opens"], "complete"], `${what}: ${rerun.output}`);
     }
   });
 
@@ -346,7 +365,7 @@ test("looks right", async ({ page }) => { mark("looks right"); await page.goto("
     assert.deepEqual([failing.status, ...last()], [1, { "cart.spec.js › counts": "failed", "cart.spec.js › looks right": "passed" }, "complete"], failing.output);
     clear();
     const rerun = await run(at, { env, options: ["--rerun"] });
-    assert.deepEqual([rerun.status, rerun.ran, last()[1]], [0, ["counts", "server"], "complete"], rerun.output);
+    assert.deepEqual([rerun.status, rerun.ran, last()[1]], [0, ["counts", "looks right", "server"], "complete"], rerun.output);
     assert.deepEqual((await run(at, { env })).ran, []);
 
     // Git doesn't notice this one.

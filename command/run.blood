@@ -39,7 +39,10 @@ pub fn run(options: RunOptions) -> u8
         return finish(Verdict { exit: 0, ran: 0, skipped: answer.tests.len() })?
     }
     let passes: Vec<str> = if options.no_skip { [] } else { answer.passes() }
-    let plan = job.framework.plan(passes) catch { Doubt { reason } => return run_in_doubt(reason, options.argv)? }
+    // Only a run again on purpose gets here with failures of its own tests.
+    let failed: Vec<str> = []
+    if again { for known in answer.failures() { failed.push(known.name.clone()) } }
+    let plan = job.framework.plan(job.framework.apart_from(passes, failed), failed) catch { Doubt { reason } => return run_in_doubt(reason, options.argv)? }
     if plan.left_out.len() > 0 { say("leaving out ${plan.left_out.len()} tests that passed on this code") }
 
     let report = RunReport {}

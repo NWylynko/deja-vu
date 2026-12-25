@@ -118,6 +118,15 @@ priv fn end_of_key(name: str) -> u64 {
     0
 }
 
+/// `cart.test.mjs` for `cart.test.mjs:5:1:(2) the title`.
+pub fn file_of_node_test(name: str) -> str {
+    let key = name[..end_of_key(name)].clone()
+    let parts = key.split(":")
+    let place: u64 = if parts[parts.len() - 1].starts_with("(") { 3 } else { 2 }
+    if parts.len() <= place { return name.clone() }
+    std.text.join(parts.slice(0, parts.len() - place), ":")
+}
+
 priv fn is_number(text: str) -> bool {
     for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
     text.len() > 0

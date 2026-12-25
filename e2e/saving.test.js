@@ -51,7 +51,7 @@ for (const [how, again] of Object.entries({
     assert.match(stopped.output, /cart TestAdd.*already failed[^]*--rerun/);
     const attempt = { env: { ...env, ...again.more }, options: again.options };
     const rerun = await world.run(at, attempt);
-    assert.deepEqual([rerun.status, rerun.ran, world.saved.at(-1).rerun], [0, ["cart.TestAdd"], true], rerun.output);
+    assert.deepEqual([rerun.status, rerun.ran, world.saved.at(-1).rerun], [0, ["cart.TestAdd", "cart.TestAddTwo", "cart.TestRemove"], true], "its package runs, the other is left out");
     assert.equal((await world.check(at, { env })).stdout, "passed\n");
   });
 }
@@ -66,6 +66,18 @@ test("a rerun that fails again still fails, and a later pass doesn't hide it", a
   assert.equal((await world.run(at, { env, options: ["--rerun"] })).status, 1);
   await world.record(at, repository, { "cart TestAdd": "passed" });
   assert.deepEqual((({ status, ran }) => [status, ran])(await world.run(at, { env })), [1, []], "the failure stands");
+});
+
+test("Go: a rerun doesn't leave out a passed test that breaks a later one in its package", async () => {
+  const at = world.project({
+    "cart/cart_test.go": goFile("cart", "var used bool\n" + goTest("TestAdd", "used = true") + goTest("TestPay", `if used { t.Fatal("already used") }`)),
+    "till/till_test.go": goFile("till", goTest("TestAdd")),
+  });
+  const { env } = await world.login();
+  assert.deepEqual((await world.run(at, { env })).ran, ["cart.TestAdd", "cart.TestPay", "till.TestAdd"]);
+  const rerun = await world.run(at, { env, options: ["--rerun"] });
+  assert.deepEqual([rerun.status, rerun.ran], [1, ["cart.TestAdd", "cart.TestPay"]], rerun.output);
+  assert.equal((await world.check(at, { env })).stdout, "failed\n");
 });
 
 test("--no-skip runs everything, past Go's own cache too, and replaces what was recorded", async () => {
@@ -214,7 +226,7 @@ test("Go: skipped tests, skipped subtests and tests that share a name", async ()
   assert.deepEqual(outcomes(world.saved.at(-1)), { "cart TestParts": "passed", "till TestAdd": "passed", "till TestParts": "failed" });
   assert.equal(world.saved.at(-1).completion, "incomplete");
   const again = await world.run(at, { env, options: ["--rerun"] });
-  assert.deepEqual(again.ran, ["cart.TestAdd", "cart.TestLater", "till.TestParts"], again.output);
+  assert.deepEqual(again.ran, ["cart.TestAdd", "cart.TestLater", "till.TestAdd", "till.TestParts"], again.output);
 });
 
 test("Go: a panic halfway names its test; the ones after it have no result", async () => {
