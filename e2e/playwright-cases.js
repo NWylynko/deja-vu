@@ -164,7 +164,7 @@ test.describe("serial", () => { test.describe.configure({ mode: "serial" }); ${f
       assert.deepEqual([first.status, first.ran, ...last()], [1, ["blamed", "early", "opens"], { "cart.spec.js › blamed": "failed", "till.spec.js › opens": "passed" }, "incomplete"], `${what}: ${first.output}`);
       clear();
       const rerun = await run(at, { env, options: ["--rerun"] });
-      assert.deepEqual([rerun.status, rerun.ran, last()[1]], [0, ["blamed", "early"], "complete"], `${what}: ${rerun.output}`);
+      assert.deepEqual([rerun.status, rerun.ran, last()[1]], [0, ["blamed", "early", "opens"], "complete"], `${what}: ${rerun.output}`);
     }
   });
 
