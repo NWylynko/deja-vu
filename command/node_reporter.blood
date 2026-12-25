@@ -8,6 +8,8 @@
 ///   out by mistake, and `doubt` makes the command run everything again.
 /// - A test that ran out of time never finished. It goes on in the same process, and an earlier test can
 ///   have caused it. So no pass of that file is recorded, nor a failure that came after it.
+/// - A file can also fail outside its tests: in a hook at its top, or by an error that a test left behind.
+///   Any test in it can be the cause, so no pass of that file is recorded.
 ///
 /// A test at the top of a file is one result, with everything inside it.
 namespace dejavu
@@ -28,23 +30,28 @@ const leftOut = rerunFile ? JSON.parse(readFileSync(rerunFile, "utf8"))[0] : {};
 export default async function* (events) {
   const files = new Map();
   let tests = [];
+  let brokeOutside = false;
   for await (const { type, data } of events) {
     // Node reports each file like a test at its first character.
-    const isFile = data?.nesting === 0 && data.line === 1 && data.column === 1 && data.file === resolve(data.name);
+    const isFile = data?.nesting === 0 && data.line === 1 && data.column === 1 && data.name !== undefined && data.file === resolve(data.name);
     if (isFile) {
       if (type === "test:enqueue") files.set(data.file, {});
       if (type !== "test:complete") continue;
       const { passed, error } = data.details;
       if (!passed) yield line({ failed: true });
       files.get(data.file).closed = passed || error?.failureType === "subtestsFailed" ? "well" : "badly";
+    } else if (type === "test:fail" && data.name === data.file || type === "test:diagnostic" && data.file && LEFT_BEHIND.test(data.message)) {
+      brokeOutside = true;
+      continue;
     } else if (type === "test:pass" || type === "test:fail") {
       tests.push({ ...data, passed: type === "test:pass" });
       continue;
     } else if (type === "test:summary" && data.file) {
       // Before them can be tests of a file that ended without a summary.
       const own = data.counts.tests + data.counts.suites;
-      files.get(data.file).summary = { own, tests: tests.slice(Math.max(0, tests.length - own)) };
+      files.get(data.file).summary = { own, brokeOutside, tests: tests.slice(Math.max(0, tests.length - own)) };
       tests = [];
+      brokeOutside = false;
     } else {
       continue;
     }
@@ -66,6 +73,8 @@ function* unfinished(path, closed) {
   if (Object.keys(leftOut).some((key) => key.startsWith(name + ":"))) yield line({ doubt: `${name} left out tests and didn't reach its end` });
 }
 
+// Node has no field for this, only a message for people.
+const LEFT_BEHIND = /generated asynchronous activity after the test ended/;
 // Node gives a hook's time limit as a plain text, and an error that a test threw as an object.
 const ranOut = ({ details: { error } }) => error?.failureType === "testTimeoutFailure"
   || (error?.failureType === "hookFailed" && typeof error.cause === "string" && /^test timed out after /.test(error.cause));
@@ -75,8 +84,12 @@ const finished = (parts) => {
   return !causes.some(ranOut) && (parts.at(-1).passed || causes.length > 0);
 };
 
-function* results(path, { closed, summary: { own, tests } }) {
+function* results(path, { closed, summary: { own, tests, brokeOutside } }) {
   if (closed === "badly" || tests.length !== own) return yield* unfinished(path, closed);
+  if (brokeOutside) {
+    yield line({ gap: `${short(path)} failed outside its tests`, failed: true });
+    if (Object.keys(leftOut).some((key) => key.startsWith(short(path) + ":"))) yield line({ doubt: `${short(path)} failed outside its tests, while some were left out` });
+  }
   // Node numbers the tests at one place in the order they were made. For tests inside others that can
   // differ from the order they are reported in, so a place that has both kinds is never recorded.
   const place = (test) => `${short(test.file)}:${test.line}:${test.column}`;
@@ -109,6 +122,7 @@ function* results(path, { closed, summary: { own, tests } }) {
     if (notRun) yield line({ gap: `${name} was skipped or is to do` });
     else if (partly && test.passed) yield line({ gap: `a part of ${name} was skipped or is to do` });
     else if (test.file !== path || inside.has(at)) yield line({ gap: `${name} can't be told apart from other tests` });
+    else if (brokeOutside && test.passed) yield line({ gap: `${name} shares its file with an error outside the tests` });
     else if (i === stuck) yield line({ gap: `${name} ran out of time or was cancelled`, failed: true });
     else if (stuck < Infinity && (test.passed || i > stuck)) yield line({ gap: `${name} shares its process with a test that didn't finish`, failed: !test.passed });
     else yield line({ name, outcome: test.passed ? "passed" : "failed", milliseconds: Math.max(0, Math.round(test.details.duration_ms)) });

@@ -130,6 +130,27 @@ test("Node: a file that breaks without naming a test records nothing of itself",
   }
 });
 
+test("Node: when a hook at the top of a file fails, or a test leaves an error behind, no pass of that file is recorded, and a rerun can still pass", async () => {
+  const later = `test("fails", async () => { mark("fails"); await new Promise((resolve) => setTimeout(resolve, 100)); if (outside) throw new Error("wrong total"); });\n`;
+  for (const [what, body, failed] of [
+    ["after()", `after(() => { if (outside) throw new Error("left behind"); });\ntest("skipped", { skip: true }, () => {});\n`, {}],
+    ["after() next to a failure", `after(() => { if (outside) throw new Error("left behind"); });\n${later}`, { "cart.test.mjs fails": "failed" }],
+    ["a late error next to a failure", `test("throws late", () => { mark("late"); setTimeout(() => { if (outside) throw new Error("stray"); }, 20); });\n${later}`, { "cart.test.mjs fails": "failed" }],
+    ["a rejected promise next to a failure", `test("rejects late", () => { mark("late"); setTimeout(() => { if (outside) Promise.reject(new Error("stray")); }, 20); });\n${later}`, { "cart.test.mjs fails": "failed" }],
+  ]) {
+    const at = project({ "cart.test.mjs": `test("adds", () => mark("adds"));\n${body}`, "till.test.mjs": `test("opens", () => mark("opens"));\n` });
+    const { env: login } = await world.login();
+    const env = { ...login, OUTSIDE: `${at.path}.outside` };
+    writeFileSync(env.OUTSIDE, "");
+    const first = await run(at, { env });
+    assert.deepEqual([first.status, first.ran.filter((name) => name === "adds").length, titles(world.saved.at(-1)), world.saved.at(-1).completion], [1, 1, { ...failed, "till.test.mjs opens": "passed" }, "incomplete"], `${what}: ${first.output}`);
+    rmSync(env.OUTSIDE);
+    const rerun = await run(at, { env, options: ["--rerun"] });
+    assert.deepEqual([rerun.status, rerun.ran.includes("adds"), rerun.ran.includes("opens")], [0, true, false], `${what}: ${rerun.output}`);
+    assert.equal((await world.check(at, { env })).stdout, what === "after()" ? "run\n" : "passed\n", what);
+  }
+});
+
 test("Node: a test that hits its own time limit fails the run but isn't recorded, nor is what shares its process", async () => {
   const slow = `if (outside) await new Promise((resolve) => setTimeout(resolve, 2000));`;
   const limit = `{ timeout: 200 }`;
