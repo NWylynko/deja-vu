@@ -95,6 +95,8 @@ test("Go: a recorded pass has run, although Go's own cache has it; a run that re
     assert.deepEqual((await world.run(at, { command })).ran, everything, "without a login, this only fills Go's cache");
     await cached(at, {});
 
+    // `dejavu` runs Go with -json, which Go caches apart from the runs above. Another login knows no results.
+    assert.deepEqual((await world.run(at, { ...(await world.login()), command })).ran, everything, "this fills that cache too");
     const { env } = await world.login();
     const { status, ran, output } = await world.run(at, { env, command });
     assert.deepEqual([status, ran, outcomes(world.saved.at(-1)), world.saved.at(-1).completion], [0, everything, results, "complete"], output);
