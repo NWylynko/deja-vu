@@ -44,6 +44,7 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 - "Operating system" means Linux, macOS or Windows, not the distribution or its version.
 - With uncommitted or untracked files, every test runs and nothing is recorded. The same goes for files that change while the tests run. Files Git ignores go unnoticed.
+  - **Git's settings on one machine can't hide a change:** files it was told not to look at, anywhere in the repository or a submodule, file modes and times it was told to ignore, and a file monitor that is wrong.
 - **A suite is what `dejavu.json` says.** Each project commits this file at the top of its repository. It is part of the Git tree, so for the same code a suite is always the same command:
 
   ```json

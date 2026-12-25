@@ -6,14 +6,17 @@ pub struct Code { tree: str, commit: str }
 
 /// Fails if any file isn't exactly as committed, except the ones Git ignores.
 pub fn committed_code() -> Code needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    // Settings on this machine can hide a change: a file's mode, its time, or what a file monitor says.
     let changes = output_of([
-        "git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
+        "git", "--no-optional-locks", "-c", "core.fileMode=true", "-c", "core.fsmonitor=false", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+        "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
     ])?.lines()
     if changes.len() > 0 {
         fail Doubt { reason: "there are files that aren't committed (`${changes[0].trim()}`). Commit first, and the results will count" }
     }
     // `git status` says nothing about files it was told to assume unchanged (lowercase) or to leave out (S).
-    for line in output_of(["git", "ls-files", "-v"])?.lines() {
+    // `:/` means the whole repository, whatever folder we are in.
+    for line in output_of(["git", "ls-files", "-v", "--recurse-submodules", ":/"])?.lines() {
         if !line.starts_with("H ") { fail Doubt { reason: "Git was told not to look at `${line[2..]}`, so it may not be as committed" } }
     }
     let ids = output_of(["git", "rev-parse", "HEAD^{tree}", "HEAD"])?.lines()

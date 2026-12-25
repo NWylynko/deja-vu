@@ -1,6 +1,6 @@
 // What `dejavu run` saves, and what a second run then does with it.
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -137,6 +137,21 @@ test("with files that aren't committed, everything runs, nothing is recorded, an
     changed: (at) => writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"),
     staged: (at) => { writeFileSync(join(at.path, "new-file"), ""); at.git("add", "."); },
     "changed, and hidden from git status": (at) => { at.git("update-index", "--assume-unchanged", "go.mod"); writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n"); },
+    "made executable, and Git told not to compare that": (at) => { at.git("config", "core.fileMode", "false"); chmodSync(join(at.path, "go.mod"), 0o755); },
+    "changed, and Git's file monitor says that nothing did": (at) => {
+      writeFileSync(`${at.path}.monitor`, "#!/bin/sh\nprintf 'nothing\\0'\n", { mode: 0o755 });
+      at.git("config", "core.fsmonitor", `${at.path}.monitor`);
+      at.git("update-index", "--fsmonitor");
+      at.git("status");
+      writeFileSync(join(at.path, "go.mod"), "module example.com/shop\n\ngo 1.27.0\n");
+    },
+    "changed, with its old size and time, and Git told not to look further": (at) => {
+      const file = join(at.path, "go.mod"), { atime, mtime } = statSync(file);
+      at.git("config", "core.trustctime", "false");
+      at.git("config", "core.checkStat", "minimal");
+      writeFileSync(file, "module example.com/shop\n\ngo 1.26\n");
+      utimesSync(file, atime, mtime);
+    },
   };
   for (const [how, change] of Object.entries(ways)) {
     const at = world.shop();
