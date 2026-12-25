@@ -3,6 +3,8 @@ namespace dejavu_service
 
 /// Each of the two: for bodies whose GitHub login was checked before they were read, and for all others.
 pub const BODY_BUDGET_BYTES: u64 = 33_554_432
+/// The least a body is charged. Also covers what each body costs besides its bytes, and keeps the list short.
+pub const BODY_MIN_CHARGE_BYTES: u64 = 65_536
 /// How long a request may take to arrive, head and body together. Blood ends it then.
 pub const REQUEST_ARRIVAL_MS: u64 = 60_000
 /// Blood doesn't say when a body stops halfway, so its room comes back once Blood has surely ended it.
@@ -25,13 +27,14 @@ pub fn BodyBudget.close(move budget: BodyBudget) {
 pub fn BodyBudget.reserve(budget: BodyBudget, meta: http.RequestMeta, bytes: u64, checked: bool) -> bool needs { std.sys.Clock } {
     let conn = meta.conn_id.raw()
     let request = meta.request_id
+    let charged = if bytes < BODY_MIN_CHARGE_BYTES { BODY_MIN_CHARGE_BYTES } else { bytes }
     std.sync.Shared.with_mutex(budget.rooms, { mut rooms =>
         let now = std.sys.Clock.now()
         rooms.retain({ room => match room.arriving_until { .Some(until) => until > now, .None => true } })
         let used: u64 = 0
         for room in rooms { if room.checked == checked { used += room.bytes } }
-        if used + bytes > BODY_BUDGET_BYTES { return false }
-        rooms.push(BodyRoom { conn, request, bytes, checked, arriving_until: .Some(now + ARRIVING_ROOM_NS) })
+        if used + charged > BODY_BUDGET_BYTES { return false }
+        rooms.push(BodyRoom { conn, request, bytes: charged, checked, arriving_until: .Some(now + ARRIVING_ROOM_NS) })
         true
     })
 }
