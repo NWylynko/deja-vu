@@ -23,14 +23,12 @@ pub fn LoginGuard.close(move guard: LoginGuard) {
 
 priv fn LoginGuard.is_blocked(guard: LoginGuard, req: http.Request) -> bool needs { std.sys.Clock } {
     let address = req.header(guard.header) ?? ""
-    let now = std.sys.Clock.now()
-    std.sync.Shared.with_mutex(guard.failed, { mut failed => failed.is_blocked(address, now) })
+    std.sync.Shared.with_mutex(guard.failed, { mut failed => failed.is_blocked(address, std.sys.Clock.now()) })
 }
 
 priv fn LoginGuard.refuse(guard: LoginGuard, req: http.Request, reason: str) -> http.Response needs { std.sys.Clock, std.sys.Stdio } {
     let address = req.header(guard.header) ?? ""
-    let now = std.sys.Clock.now()
-    std.sync.Shared.with_mutex(guard.failed, { mut failed => failed.add(address, now) })
+    std.sync.Shared.with_mutex(guard.failed, { mut failed => failed.add(address, std.sys.Clock.now()) })
     std.sys.Stdio.eprintln("login refused: $reason")
     http.Response.error_json(401, "unauthorized", "A valid login is needed.").with_header("WWW-Authenticate", "Bearer")
 }

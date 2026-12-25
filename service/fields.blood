@@ -39,10 +39,10 @@ pub fn check_label(text: str, field: str) fails { InvalidRequest } {
 priv fn is_language(text: str) -> bool {
     let parts = text.split("@")
     if parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 || text.len() > 100 { return false }
-    only(parts[0][0..1], LOWER)
-        && only(parts[0], "$LOWER$DIGITS+#-")
-        && only(parts[1][0..1], DIGITS)
+    only(parts[0], "$LOWER$DIGITS+#-")
+        && only(parts[0][0..1], LOWER)
         && only(parts[1], "${DIGITS}ABCDEFGHIJKLMNOPQRSTUVWXYZ$LOWER.+-")
+        && only(parts[1][0..1], DIGITS)
 }
 
 /// Characters, not bytes: UTF-8 marks every byte that only continues one.
