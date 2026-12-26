@@ -42,11 +42,21 @@ test("the dev image has the released dejavu that the action installs", () => {
   }
 });
 
-test("every workflow that uses the dev image names the same one, and none installs a Node of its own", () => {
+test("every workflow that uses the dev image names the one in .dev-image, and none installs a Node of its own", () => {
   const workflows = readdirSync(join(root, ".github/workflows")).map((name) => read(`.github/workflows/${name}`)).join("\n");
   const named = all(workflows, /^ *image: *(ghcr\.io\/nwylynko\/deja-vu-dev-image\S*)/gm);
   assert.ok(named.length >= 2, "contract.yml and release.yml name it");
   assert.equal(new Set(named).size, 1, named.join("\n"));
   assert.match(named[0], /@sha256:[0-9a-f]{64}$/);
+  // Agents' workspaces start from this file. The whole text, so that it is exactly this one line.
+  assert.equal(read(".dev-image"), `${named[0]}\n`, ".dev-image names the image that the workflows use");
+  // Otherwise the safety net leaves `dejavu` out: every test runs, nothing is recorded, and CI stays green.
+  const contract = read(".github/workflows/contract.yml");
+  assert.deepEqual(all(contract, /^ *DEV_IMAGE: *(\S*)/gm), [named[0]], "contract.yml sets DEV_IMAGE once, to its own image");
+  assert.deepEqual(all(contract, /^ *container: *(.*)$/gm), ["&dev-image", "*dev-image"], "for both of its jobs");
+  assert.match(contract, /^    container: &dev-image\n      image: .*\n      env:\n        DEV_IMAGE: /m);
+  const elsewhere = all(workflows, /^ *run: *(\S*scripts\/dejavu run .*)$/gm);
+  assert.ok(elsewhere.length > 0, "real-service.yml runs `sample`");
+  for (const line of elsewhere) assert.match(line, / run --outside-dev-image /, "it runs outside the image");
   assert.doesNotMatch(workflows, /actions\/setup-node@/);
 });
