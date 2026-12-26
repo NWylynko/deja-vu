@@ -6,7 +6,7 @@ pub const MAX_BODY_BYTES: u64 = 5_242_880
 pub const MAX_READ_BYTES: u64 = 6_291_456
 
 priv const SAVE_RUN: u32 = 1
-priv const LOOK_UP_RESULTS: u32 = 2
+pub const LOOK_UP_RESULTS: u32 = 2
 priv const MARK_BRANCH_DELETED: u32 = 3
 priv const HEALTH: u32 = 4
 
@@ -34,7 +34,7 @@ priv fn LoginGuard.refuse(guard: LoginGuard, req: http.Request, reason: str) -> 
 }
 
 /// Runs on the one thread that reads requests, so nothing here may wait.
-pub layer RequestReader(guard: LoginGuard, github: GithubLogin, budget: BodyBudget): http.Exchange needs { std.sys.Clock, std.sys.Stdio, LibCrypto } {
+pub layer RequestReader(guard: LoginGuard, github: GithubLogin, budget: BodyBudget, answers: LookupAnswers, server: http.ServerHandle): http.Exchange needs { std.sys.Clock, std.sys.Stdio, LibCrypto } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, "/v1/runs", SAVE_RUN, .Worker {})?
         b.add_with_plan(.Get, "/v1/results", LOOK_UP_RESULTS, .Worker {})?
@@ -71,6 +71,10 @@ pub layer RequestReader(guard: LoginGuard, github: GithubLogin, budget: BodyBudg
         .Reply(http.Response.error_json(404, "not_found", "There is nothing here."))
     }
 
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { answers.next_piece(meta, mut out) }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { if answers.end(meta) { server.wake() } }
+
     /// Every answer passes here, the workers' too. Only those Blood's server gives by itself don't, such as to a malformed request.
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
         let added = try { head.headers.set("Cache-Control", "no-store")? }
@@ -93,30 +97,36 @@ priv fn too_large() -> http.Response { http.Response.error_json(413, "too_large"
 
 priv struct TooLarge {}
 
-pub layer RequestWorker(config: pg.Config, idle: std.sync.Channel<Connection>, github: GithubLogin, guard: LoginGuard, budget: BodyBudget): http.WorkerHandler
+pub layer RequestWorker(config: pg.Config, idle: std.sync.Channel<Connection>, github: GithubLogin, guard: LoginGuard, budget: BodyBudget, answers: LookupAnswers): http.WorkerHandler
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto, SocketOptions }
 {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         defer budget.give_back(meta)
+        defer answers.leave_worker(meta)
         // There are as many connections as workers, so one is always free.
         let connection = std.sync.Channel.recv(idle) catch { _ => return .Reply(internal_error("no connection to borrow")) }
-        let response = try { answer(mut connection, config, github, meta.route_id, req)? } catch {
-            Refused { reason } => guard.refuse(req, reason),
-            InvalidRequest { message } => http.Response.error_json(400, "invalid_request", message),
+        let outcome: http.Outcome = try { answer(mut connection, config, github, answers, meta, req)? } catch {
+            Refused { reason } => .Reply(guard.refuse(req, reason)),
+            InvalidRequest { message } => .Reply(http.Response.error_json(400, "invalid_request", message)),
             Forbidden { message } => {
                 std.sys.Stdio.eprintln("forbidden: $message")
-                http.Response.error_json(403, "forbidden", message)
+                .Reply(http.Response.error_json(403, "forbidden", message))
             },
-            TooLarge {} => too_large(),
-            RunIdConflict {} => http.Response.error_json(409, "run_id_conflict", "Another run in this repository has this ID."),
-            Unavailable { reason } => unavailable(reason),
+            TooLarge {} => .Reply(too_large()),
+            RunIdConflict {} => .Reply(http.Response.error_json(409, "run_id_conflict", "Another run in this repository has this ID.")),
+            // The lane for lookups takes this outcome out, and starts the request again.
+            NeedsTurn {} => {
+                answers.stop(meta, take_without_body(mut req))
+                .Abort
+            },
+            Unavailable { reason } => .Reply(unavailable(reason)),
             e => {
                 connection.given_up = true
-                if is_outage(e) { unavailable("Postgres: $e") } else { internal_error("Postgres: $e") }
+                .Reply(if is_outage(e) { unavailable("Postgres: $e") } else { internal_error("Postgres: $e") })
             },
         }
         give_back(idle, move connection)
-        .Reply(response)
+        outcome
     }
 }
 
@@ -128,7 +138,7 @@ pub fn give_back(idle: std.sync.Channel<Connection>, move connection: Connection
     }
 }
 
-priv fn unavailable(reason: str) -> http.Response needs { std.sys.Stdio } {
+pub fn unavailable(reason: str) -> http.Response needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("unavailable: $reason")
     http.Response.error_json(503, "unavailable", "The service can't answer now.")
 }
@@ -138,15 +148,15 @@ priv fn internal_error(reason: str) -> http.Response needs { std.sys.Stdio } {
     http.Response.error_json(500, "internal_error", "The service failed.")
 }
 
-priv fn answer(mut c: Connection, config: pg.Config, github: GithubLogin, route: u32, req: http.Request) -> http.Response
+priv fn answer(mut c: Connection, config: pg.Config, github: GithubLogin, answers: LookupAnswers, meta: http.RequestMeta, req: http.Request) -> http.Outcome
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto, SocketOptions }
-    fails { Refused, Forbidden, InvalidRequest, TooLarge, RunIdConflict, Unavailable, pg.Error }
+    fails { Refused, Forbidden, InvalidRequest, TooLarge, RunIdConflict, NeedsTurn, Unavailable, pg.Error }
 {
     make_usable(mut c, config)?
-    if route == HEALTH { return http.Response.json(200, Health { status: "ok" }) }
+    if meta.route_id == HEALTH { return .Reply(http.Response.json(200, Health { status: "ok" })) }
     let .Some(token) = req.bearer() else { fail Refused { reason: "no bearer token" } }
     let login = log_in(mut c.db, token, github)?
-    match route {
+    match meta.route_id {
         SAVE_RUN => {
             if req.body_bytes().len() > MAX_BODY_BYTES { fail TooLarge {} }
             let run = parse_run(req.body_bytes())?
@@ -159,13 +169,13 @@ priv fn answer(mut c: Connection, config: pg.Config, github: GithubLogin, route:
                     std.sys.Stdio.eprintln("cleanup failed: $e")
                 },
             }
-            http.Response.json(201, saved)
+            .Reply(http.Response.json(201, saved))
         },
-        LOOK_UP_RESULTS => http.Response.json(200, look_up_results(mut c.db, login.repository, parse_results_query(std.bytes.to_str(req.query()) ?? "%")?)?),
+        LOOK_UP_RESULTS => look_up_results(mut c.db, login.repository, parse_results_query(std.bytes.to_str(req.query()) ?? "%")?, answers, meta)?,
         _ => {
             login.check_may_mark_deleted()?
             mark_branch_deleted(mut c.db, login.repository, req.param(0) ?? "")?
-            http.Response.no_content()
+            .Reply(http.Response.no_content())
         },
     }
 }

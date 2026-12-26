@@ -2,7 +2,7 @@
 namespace dejavu_service
 
 /// Postgres itself stops a statement after this long.
-priv const STATEMENT_SECONDS: u8 = 5
+pub const STATEMENT_SECONDS: u8 = 5
 /// If Postgres says nothing for this long, the connection is given up.
 priv const SILENCE_SECONDS: u8 = 7
 
@@ -32,7 +32,7 @@ pub fn connect_database(config: pg.Config) -> pg.Conn
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, SocketOptions } fails { pg.Error }
 {
     let db = pg.connect_with_stream(config, pg.TcpTransport.new(move dial(config)?))?
-    let session = try db.simple_query("set statement_timeout = '${STATEMENT_SECONDS}s'; set jit = off")
+    let session = try db.simple_query("set statement_timeout = '${STATEMENT_SECONDS}s'; set jit = off; set cursor_tuple_fraction = 1")
     if session is .Err(e) {
         pg.Conn.close(move db)
         fail e
