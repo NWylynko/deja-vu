@@ -19,6 +19,7 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
 - `action.yml` and `action/`: the GitHub action projects use. `deleted-branch/` is the small one that reports a deleted branch, and `examples/` has a workflow for each.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
+- `.dev-image`: one line, the published dev image that CI and agents' workspaces use, by digest.
 - `dev-image/`: the image agents work in, ADM's coding image with every tool the checks need. `smoke-test` runs the checks in it.
 - `e2e/`: tests of both programs from outside, in Node. `service.js` starts a real service and Postgres, and `project.js` makes the sample projects. `vitest-4/` and `playwright-1.65/` only install an older version next to the newest, and `playwright-1.64/` and `playwright-1.62/` one that is too old; `npm ci` in `e2e/` does them all. `vitest-cases.js` and `playwright-cases.js` hold the tests that both versions run. `run-tests` is `npm test`, `service-image.js` is `npm run test-image`, `prepare` makes what both need. `run-suite` runs a suite for them and for `contract/`, and `released-dejavu` is the safety net it uses.
 - `dejavu.json`: the suites `contract`, `e2e` (all of our end-to-end tests) and `service-image`, and `sample`, a tiny Go suite in `e2e/sample-shop/` that tries the action against the real service.
@@ -70,6 +71,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 
 - **In a workspace on the dev image,** `dejavu` is installed. Set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
 - **All of it takes about 9 minutes in a workspace with two processors,** because two files run at a time, also in CI. The number is in `dejavu.json` and `e2e/run-tests`. Node alone would take one there, and three made a test run out of time. The tests mostly compute, so what makes them faster is less work: each start of Playwright costs a second.
+- **`.dev-image` names the image that results belong to,** and the safety net compares it with `DEV_IMAGE`, which a workspace sets by itself and `contract.yml` for its two jobs. If they differ, every test runs and nothing is recorded. `sample` never runs in that image, so always run it with `run --outside-dev-image`.
 - **main, tags and releases run every test,** also with `dejavu` installed. On GitHub, `e2e/run-suite` uses it only for a pull request, and otherwise runs the plain command. So also run a new suite of our own through `run-suite`. A test runs each workflow's commands with every result already recorded.
 - **Each command makes everything again that Git ignores and its tests use,** `node_modules/` and `build/`, because `dejavu` can't see that they are old. Add to `e2e/prepare` whatever else the tests start to use. Blood checks `.blood/` against `package.lock` itself.
 - **`service-image` never counts without testing the image.** If it can't build the image, or the image can't reach the tests' network, it ends with 126, and `dejavu` records neither a pass nor a failure. Keep that for anything that can go wrong before the tests start.
@@ -98,7 +100,7 @@ dev-image/smoke-test dejavu-dev-image # about seven minutes
 
 - **Rebuild the image on every `adm update`,** because workspaces on it otherwise get the old agent runtime and Claude Code. That is one line in `dev-image/Dockerfile`: the tag and digest of `adm-code` for the release the cluster now runs. The maintainer starts it when the cluster moves.
 - **CI uses the published image, by digest,** also on a pull request that changes the image. So a check that needs a new tool takes two pull requests: first the image, then, once `main` has published it, the new digest together with the check. Don't install the tool in the job instead.
-- **Whoever changes the image updates the digest,** in a small pull request after `main` has published it. The `publish-dev-image` job prints the tag and digest for `contract.yml`, `release.yml` and `service-release.yml`; a test fails if they differ.
+- **Whoever changes the image updates the digest,** in a small pull request after `main` has published it. The `publish-dev-image` job prints the tag and digest for `.dev-image`, `contract.yml` (there also in `DEV_IMAGE`), `release.yml` and `service-release.yml`; a test fails if they differ.
 - **Nothing rebuilds the image for security updates by itself.** They come in only when it is rebuilt for another reason, usually the next ADM release.
 
 ### Releases

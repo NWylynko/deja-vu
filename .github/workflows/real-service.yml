@@ -42,5 +42,6 @@ jobs:
           go-version: 1.27.5
           cache: false
       - if: steps.dejavu.outputs.answer != 'passed'
-        run: ../../scripts/dejavu run --suite sample -- go test -count=1 ./...
+        # This job never runs in the dev image that .dev-image names.
+        run: ../../scripts/dejavu run --outside-dev-image --suite sample -- go test -count=1 ./...
         working-directory: e2e/sample-shop
