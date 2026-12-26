@@ -11,7 +11,7 @@ Package {
         symbols: [
             "BIO_new_mem_buf", "BIO_free", "d2i_PUBKEY_bio", "EVP_PKEY_free", "EVP_PKEY_get_bits",
             "EVP_MD_CTX_new", "EVP_MD_CTX_free", "EVP_sha256", "EVP_DigestVerifyInit", "EVP_DigestVerify",
-            "RAND_bytes", "SHA256", "setsockopt",
+            "RAND_bytes", "SHA256", "CRYPTO_memcmp", "setsockopt",
         ]
         linux: Link { libs: ["crypto"] }
     }

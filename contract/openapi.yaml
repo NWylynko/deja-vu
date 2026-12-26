@@ -32,10 +32,10 @@ x-service-rules:
     A repository token starts with `dejavu_`, followed by at least 32 random bytes in lowercase
     hexadecimal. The service stores only its hash. An unknown or revoked token is refused.
   github-token: >-
-    Any other bearer token must be a GitHub Actions OIDC token. It must be signed with RS256 by a
-    key the issuer publishes; `iss` must be `https://token.actions.githubusercontent.com`; `aud`
-    must be `https://dejavu.wylynko.dev`; and the time must be before `exp` and not before `nbf`,
-    allowing 60 seconds for clocks that differ.
+    Any other bearer token must be the overview's, on its own call, or a GitHub Actions OIDC token.
+    That must be signed with RS256 by a key the issuer publishes; `iss` must be
+    `https://token.actions.githubusercontent.com`; `aud` must be `https://dejavu.wylynko.dev`; and
+    the time must be before `exp` and not before `nbf`, allowing 60 seconds for clocks that differ.
   github-repository: >-
     The `repository_id` claim must be the GitHub ID of a repository on the service's list. IDs are
     compared, never names, because a name can pass to someone else.
@@ -58,6 +58,10 @@ x-service-rules:
     After 100 failed logins from one address within 60 seconds, every request from it that needs a
     login gets 429 `too_many_failed_logins`, until fewer than 100 fall within the last 60 seconds.
     A 429 doesn't count as a failed login.
+  overview-token: >-
+    `GET /v1/overview` is for the operator's dashboard and takes only the overview token, which its
+    operator sets when the service starts. Repository tokens and GitHub tokens are refused there, and
+    the overview token is refused on every other call.
 
   # The same code and environment
   same-code: >-
@@ -122,10 +126,25 @@ x-service-rules:
     Every answer has `Cache-Control: no-store`, errors too, so that no cache can hand out an old pass
     after a newer failure. Only an answer the HTTP server gives by itself, such as to a malformed
     request, can lack it, and that never holds results.
+  overview: >-
+    The overview covers every repository on the list. `runs`, `passed`, `failed` and `milliseconds`
+    are of the last 24 hours. `failures` has the failures of the last 7 days that still count, as in a
+    lookup, and were recorded on a branch that isn't marked as deleted. A test counts once for each
+    code and environment it failed on. A value there is none of is left out.
   health: >-
     `GET /healthz` needs no login and answers 200 when the service can reach its database.
 
 x-other-rules:
+  overview-off:
+    rule: >-
+      Without an overview token in the service's settings, `GET /v1/overview` is an address that doesn't
+      exist: 404 `not_found` with any token, and 401 without one.
+    no-case-because: The cases run against a service that has the setting.
+  overview-one-at-a-time:
+    rule: >-
+      One overview is made at a time. Another request in the meantime gets 503 `unavailable` at once, so
+      that lookups and saves go on.
+    no-case-because: It depends on how long an overview takes.
   cleanup:
     rule: >-
       A run is due for removal one day after its branch is marked as deleted, or 30 days after it was
@@ -168,7 +187,7 @@ x-other-rules:
     no-case-because: Only the command can see this.
   changing-the-api:
     rule: >-
-      Within `/v1`, the service may add optional request fields and new response fields, and the command
+      Within `/v1`, the service may add calls, optional request fields and new response fields, and the command
       ignores response fields it doesn't know. Anything else is a new `/v2`, and `/v1` stays while a
       command in use needs it. The service is released before a command that sends something new.
     no-case-because: It is about future versions.
@@ -249,6 +268,27 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /v1/overview:
+    get:
+      operationId: getOverview
+      summary: Show recent runs and blocking failures of every repository
+      description: For the operator's dashboard. It reads only, and has a token of its own.
+      security:
+        - overview: []
+      responses:
+        "200":
+          description: The overview.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Overview" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailedLogins" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /healthz:
     get:
       operationId: health
@@ -270,6 +310,10 @@ components:
       type: http
       scheme: bearer
       description: A repository token or a GitHub Actions OIDC token.
+    overview:
+      type: http
+      scheme: bearer
+      description: The overview token from the service's settings.
 
   schemas:
     Run:
@@ -357,6 +401,54 @@ components:
           description: The run this result came from.
           type: string
         commit: { $ref: "#/components/schemas/GitId" }
+
+    Overview:
+      type: object
+      required: [now, repositories, failures]
+      properties:
+        now: { $ref: "#/components/schemas/Time" }
+        repositories:
+          description: The one with the most runs first, then by name.
+          type: array
+          items: { $ref: "#/components/schemas/RepositoryOverview" }
+        failures:
+          type: object
+          required: [total, shown]
+          properties:
+            total: { type: integer, minimum: 0 }
+            shown:
+              description: The latest ones, latest first.
+              type: array
+              maxItems: 6
+              items: { $ref: "#/components/schemas/BlockingFailure" }
+
+    RepositoryOverview:
+      type: object
+      required: [name, runs, passed, failed, milliseconds]
+      properties:
+        name: { type: string }
+        runs: { type: integer, minimum: 0 }
+        passed: { description: Results of those runs., type: integer, minimum: 0 }
+        failed: { description: Results of those runs., type: integer, minimum: 0 }
+        milliseconds: { description: The time of all those results together., type: integer, minimum: 0 }
+        lastRunAt:
+          description: >-
+            When the last run was saved, also if that is over 24 hours ago. Left out when the service has
+            no run.
+          $ref: "#/components/schemas/Time"
+
+    BlockingFailure:
+      type: object
+      required: [repository, suite, name, recordedAt]
+      properties:
+        repository: { type: string }
+        branch:
+          description: Left out when the run had none.
+          $ref: "#/components/schemas/Branch"
+        suite: { $ref: "#/components/schemas/Suite" }
+        name: { $ref: "#/components/schemas/TestName" }
+        title: { $ref: "#/components/schemas/TestTitle" }
+        recordedAt: { $ref: "#/components/schemas/Time" }
 
     Health:
       type: object
@@ -459,6 +551,13 @@ components:
         code: { type: string, const: forbidden }
         message: { $ref: "#/components/schemas/ErrorMessage" }
 
+    NotFound:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, const: not_found }
+        message: { $ref: "#/components/schemas/ErrorMessage" }
+
     RunIdConflict:
       type: object
       required: [code, message]
@@ -517,6 +616,10 @@ components:
       description: The login is valid, but may not do this. Nothing was saved or marked.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Forbidden" } } }
+    NotFound:
+      description: The service has no overview token in its settings.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/NotFound" } } }
     RunIdConflict:
       description: Another run in this repository has this ID. Nothing was saved.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
@@ -534,6 +637,6 @@ components:
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/InternalError" } } }
     Unavailable:
-      description: The service can't reach its database. Nothing was saved.
+      description: The service can't reach its database, or has no room for this request now. Nothing was saved.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Unavailable" } } }

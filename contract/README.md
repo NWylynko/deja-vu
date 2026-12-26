@@ -27,6 +27,7 @@ Play `login-limit.json` last. It uses up the failed logins allowed for the runne
 A step's `login` is a name in `logins.json`, sent as `Authorization: Bearer <token>`. Without `login`, send no such header.
 
 - **`repositoryToken`:** the token of repository `A` or `B`, or the revoked one if `revoked` is true. For `null`, make up a random one in the right format.
+- **`overviewToken`:** the token of the service's overview, for `true`. Start the service with a random one in its settings. For `null`, make up another.
 - **`github`:** a token the runner signs itself, as described next.
 
 GitHub's private keys aren't ours, and no key may be committed, so **the runner is its own issuer:**
@@ -67,5 +68,6 @@ Sign with RS256 and the first key, and put its `kid` in the header. The claims a
 - **`headers`** must match. Header names ignore case. Every answer has `Cache-Control: no-store`, but only the cases for `never-cached` list it.
 - **`body`:** every field in the case must match. Ignore fields the case doesn't have, because the service may add some.
 - **Lists** must have the same length and the same items, in any order.
+- **`partial`:** the answer covers all repositories, also those of other cases, so its lists may have more items than the case.
 - **`"{{*}}"`** matches any string that isn't empty.
 - **`"{{name}}"`** also matches any such string the first time in a case. After that, it must be the same string.

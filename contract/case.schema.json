@@ -49,7 +49,8 @@
               "anyOf": [{ "type": "integer" }, { "type": "array", "minItems": 2, "items": { "type": "integer" } }]
             },
             "headers": { "type": "object", "additionalProperties": { "type": "string" } },
-            "body": { "type": "object" }
+            "body": { "type": "object" },
+            "partial": { "const": true }
           }
         }
       }

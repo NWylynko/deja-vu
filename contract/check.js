@@ -29,11 +29,14 @@ const closed = (schema) => {
 
 const ajv = new Ajv2020({ allErrors: true, strict: true, strictTypes: false, strictRequired: false });
 addFormats.default(ajv);
+/** For an answer that covers more than its case knows about, so the case may leave out any field. */
+const withoutRequired = (schema) => JSON.parse(JSON.stringify(schema, (key, value) => (key === "required" ? undefined : value)));
 ajv.addVocabulary(["components"]);
 ajv.addSchema({ $id: "contract", components: { schemas: closed(contract.components.schemas) } });
-const absolute = (schema) => JSON.parse(JSON.stringify(schema).replaceAll('"#/components/', '"contract#/components/'));
-const errorsIn = (schema, value) => {
-  const check = ajv.compile(absolute(schema));
+ajv.addSchema({ $id: "partial", components: { schemas: withoutRequired(closed(contract.components.schemas)) } });
+const absolute = (schema, id) => JSON.parse(JSON.stringify(schema).replaceAll('"#/components/', `"${id}#/components/`));
+const errorsIn = (schema, value, id = "contract") => {
+  const check = ajv.compile(absolute(schema, id));
   return check(value) ? [] : check.errors.map((error) => `${error.instancePath || "/"} ${error.message}`);
 };
 for (const name of Object.keys(contract.components.schemas)) ajv.compile({ $ref: `contract#/components/schemas/${name}` });
@@ -91,7 +94,7 @@ function checkRequest(where, request) {
   const found = findCall(request.method, request.path);
   if (!found) return problem(where, `${request.method} ${request.path} is not in the contract`);
   const { call, inPath } = found;
-  const { status, headers = {}, body } = request.expect;
+  const { status, headers = {}, body, partial } = request.expect;
 
   if (request.login !== undefined && !logins[request.login]) problem(where, `login ${request.login} is not in logins.json`);
 
@@ -106,7 +109,7 @@ function checkRequest(where, request) {
     if (schema && !body) problem(where, `the case must say which body comes with status ${status}`);
     if (!schema && body) problem(where, `status ${status} has no body in the contract`);
     if (schema && body) {
-      for (const error of errorsIn(schema, withSampleValues(body))) problem(where, `expected body ${error}`);
+      for (const error of errorsIn(schema, withSampleValues(body), partial && "partial")) problem(where, `expected body ${error}`);
     }
     const defined = response.headers ?? {};
     for (const [name, header] of Object.entries(defined)) {

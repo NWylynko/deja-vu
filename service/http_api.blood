@@ -1,4 +1,4 @@
-/// The four calls. One thread reads requests, and workers answer them, each with its own connection.
+/// The five calls. One thread reads requests, and workers answer them, each with its own connection.
 namespace dejavu_service
 
 pub const MAX_BODY_BYTES: u64 = 5_242_880
@@ -9,6 +9,7 @@ priv const SAVE_RUN: u32 = 1
 pub const LOOK_UP_RESULTS: u32 = 2
 priv const MARK_BRANCH_DELETED: u32 = 3
 priv const HEALTH: u32 = 4
+priv const OVERVIEW: u32 = 5
 
 @derive(std.Json)
 priv struct Health { status: str }
@@ -34,12 +35,13 @@ priv fn LoginGuard.refuse(guard: LoginGuard, req: http.Request, reason: str) -> 
 }
 
 /// Runs on the one thread that reads requests, so nothing here may wait.
-pub layer RequestReader(guard: LoginGuard, github: GithubLogin, budget: BodyBudget, answers: LookupAnswers, server: http.ServerHandle): http.Exchange needs { std.sys.Clock, std.sys.Stdio, LibCrypto } {
+pub layer RequestReader(guard: LoginGuard, github: GithubLogin, budget: BodyBudget, answers: LookupAnswers, overview: OverviewAccess, server: http.ServerHandle): http.Exchange needs { std.sys.Clock, std.sys.Stdio, LibCrypto } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, "/v1/runs", SAVE_RUN, .Worker {})?
         b.add_with_plan(.Get, "/v1/results", LOOK_UP_RESULTS, .Worker {})?
         b.add(.Delete, "/v1/branches/{name}", MARK_BRANCH_DELETED, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
         b.add_with_plan(.Get, "/healthz", HEALTH, .Worker {})?
+        if overview.token_hash.is_some() { b.add_with_plan(.Get, "/v1/overview", OVERVIEW, .Worker {})? }
     }
 
     /// Before the body is read.
@@ -97,7 +99,7 @@ priv fn too_large() -> http.Response { http.Response.error_json(413, "too_large"
 
 priv struct TooLarge {}
 
-pub layer RequestWorker(config: pg.Config, idle: std.sync.Channel<Connection>, github: GithubLogin, guard: LoginGuard, budget: BodyBudget, answers: LookupAnswers): http.WorkerHandler
+pub layer RequestWorker(config: pg.Config, idle: std.sync.Channel<Connection>, github: GithubLogin, guard: LoginGuard, budget: BodyBudget, answers: LookupAnswers, overview: OverviewAccess): http.WorkerHandler
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto, SocketOptions }
 {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -105,7 +107,7 @@ pub layer RequestWorker(config: pg.Config, idle: std.sync.Channel<Connection>, g
         defer answers.leave_worker(meta)
         // There are as many connections as workers, so one is always free.
         let connection = std.sync.Channel.recv(idle) catch { _ => return .Reply(internal_error("no connection to borrow")) }
-        let outcome: http.Outcome = try { answer(mut connection, config, github, answers, meta, req)? } catch {
+        let outcome: http.Outcome = try { answer(mut connection, config, github, answers, overview, meta, req)? } catch {
             Refused { reason } => .Reply(guard.refuse(req, reason)),
             InvalidRequest { message } => .Reply(http.Response.error_json(400, "invalid_request", message)),
             Forbidden { message } => {
@@ -148,10 +150,19 @@ priv fn internal_error(reason: str) -> http.Response needs { std.sys.Stdio } {
     http.Response.error_json(500, "internal_error", "The service failed.")
 }
 
-priv fn answer(mut c: Connection, config: pg.Config, github: GithubLogin, answers: LookupAnswers, meta: http.RequestMeta, req: http.Request) -> http.Outcome
+priv fn answer(mut c: Connection, config: pg.Config, github: GithubLogin, answers: LookupAnswers, overview: OverviewAccess, meta: http.RequestMeta, req: http.Request) -> http.Outcome
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Stdio, LibCrypto, SocketOptions }
     fails { Refused, Forbidden, InvalidRequest, TooLarge, RunIdConflict, NeedsTurn, Unavailable, pg.Error }
 {
+    // All of this comes before Postgres, so that a refused one never waits for it.
+    if meta.route_id == OVERVIEW {
+        overview.check_login(req.bearer() ?? "")?
+        if req.query().len() > 0 { fail InvalidRequest { message: "the overview takes no parameters" } }
+        overview.start()?
+        defer overview.finish()
+        make_usable(mut c, config)?
+        return make_overview(mut c.db)?
+    }
     make_usable(mut c, config)?
     if meta.route_id == HEALTH { return .Reply(http.Response.json(200, Health { status: "ok" })) }
     let .Some(token) = req.bearer() else { fail Refused { reason: "no bearer token" } }

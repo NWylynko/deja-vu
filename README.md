@@ -70,6 +70,7 @@ The image is `ghcr.io/nwylynko/deja-vu-service`. It serves plain HTTP on port 80
 | `DEJAVU_CLIENT_ADDRESS_HEADER` | The header in which the proxy puts the caller's address. The proxy must replace whatever the caller sent. |
 | `DEJAVU_PORT` | 8080 in the image. |
 | `DEJAVU_LISTEN_ADDRESS` | `0.0.0.0` in the image, otherwise `127.0.0.1`. |
+| `DEJAVU_OVERVIEW_TOKEN` | Secret and optional. Opens `GET /v1/overview`, a read-only overview of all repositories for a dashboard, and nothing else. At least 32 characters without spaces: `openssl rand -hex 32`. |
 
 Restart it whenever it stops. Run only one copy.
 

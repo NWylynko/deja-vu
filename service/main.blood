@@ -81,6 +81,8 @@ priv fn serve(config: pg.Config)
     defer BodyBudget.close(move budget)
     let answers = LookupAnswers.new()
     defer LookupAnswers.close(move answers)
+    let overview = OverviewAccess.new(std.sys.Env.var_non_empty("DEJAVU_OVERVIEW_TOKEN"))?
+    defer OverviewAccess.close(move overview)
     // Before any thread starts, so that all of them leave these signals to this one.
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer std.sys.SignalWatcher.close(move signals) ?? ()
@@ -99,14 +101,14 @@ priv fn serve(config: pg.Config)
         config: http.Config { max_body: MAX_READ_BYTES, idle_ms: REQUEST_ARRIVAL_MS, read_progress_ms: READ_PAUSE_MS, queue_at_cap: true },
     })?
     defer handle.release()
-    provide { http.SseHub.None, RequestWorker(config, idle, github, guard, budget, answers) } {
+    provide { http.SseHub.None, RequestWorker(config, idle, github, guard, budget, answers, overview) } {
         scope {
             let workers = fork { pool.run() }
             let keys = fork {
                 read_github_keys(github) catch { Unavailable { reason } => std.sys.Stdio.eprintln("unavailable: $reason") }
             }
             std.sys.Stdio.eprintln("dejavu service on $listen_text:$port")
-            let ended = provide { http.WorkerLane.FromPool(pool), BodyBudget.Lane(budget), LookupAnswers.Lane(answers), http.PipeLane.None, http.Ticker.None, RequestReader(guard, github, budget, answers, handle) } {
+            let ended = provide { http.WorkerLane.FromPool(pool), BodyBudget.Lane(budget), LookupAnswers.Lane(answers), http.PipeLane.None, http.Ticker.None, RequestReader(guard, github, budget, answers, overview, handle) } {
                 try {
                     server.run_on_signals(signals)?
                     ""

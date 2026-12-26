@@ -151,11 +151,12 @@ Passes never carry over to different code, so a line number is safe. A test with
 
 ## 5. HTTP API and tables
 
-**Recommendation: four calls and five tables.**
+**Recommendation: five calls and five tables.**
 
 - `POST /v1/runs` saves a run and its results.
 - `GET /v1/results` returns the passes and failures for a tree, suite and environment.
 - `DELETE /v1/branches/{name}` marks a branch as deleted. From GitHub, only the event `delete` may.
+- `GET /v1/overview` shows the operator's dashboard the last day of every repository, and the failures that still block a commit. It has a token of its own (point 6).
 - `GET /healthz` says whether the service is up.
 
 Every answer says `Cache-Control: no-store`, so that no cache can hand out an old pass after a newer failure.
@@ -176,6 +177,10 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
 
 **Nothing waits forever:** Postgres stops a statement after 5 seconds, and the service gives up a silent connection after 7. The caller then gets 503. If the connection breaks at the very moment a run is committed, the caller gets 503 although the run may be saved. Sending the same run again is safe.
 
+**The overview never holds up the rest.** One is made at a time, on one of the four workers, and any other request for one gets 503 at once. It is a single statement with the same five seconds. It looks for the few failures first and then whether a later rerun replaced them, instead of sorting every result as a lookup does.
+
+Measured on 2026-12-26 with 3 million made-up results in 3,000 runs, 700,000 of them from the last week: an overview takes 0.2 seconds. While one caller asked for overviews without a pause, a lookup of 1,000 results took 24 ms instead of 13, and 77 at most. A save of 100 results took 8 ms instead of 7, and 75 at most. With five such callers the longest were 99 and 79 ms. So it needs no index of its own.
+
 **When another Postgres takes over,** it can be read-only for a moment, and behind. A lookup there could miss a failure, so the service answers 503 to everything until it reaches a Postgres that can write. It checks this on every request, and gives up a connection after any error.
 
 ## 6. Access
@@ -187,6 +192,7 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
 - **Only a job started by GitHub's `delete` event marks a branch as deleted.** The token doesn't say which branch was deleted, so the service can't check the name. At worst, a wrong name removes another branch's results a day later, and those tests run again.
 - **What stays open: the tree and the commit come from the request.** For a pull request the token names the trial merge with main, not the branch's own commit, so the two can't simply be compared. A job could therefore still record a pass for code it didn't test, and results count for the same tree on any branch. So each project must make sure itself that main never uses a recorded pass.
 - **Agents' workspaces** use one token per repository, which can read and write only that repository. They aren't tied to a branch, and can mark any branch as deleted. Nick uses the same kind from the command line. Tokens are created on the server, never over HTTP, and stored as hashes.
+- **The operator's dashboard** uses one token from the service's settings, `DEJAVU_OVERVIEW_TOKEN`. It opens the overview and nothing else, and no other login opens the overview. Without the setting, the overview doesn't exist. The host name and the scheme play no part in any login, so the dashboard can call the service directly on a private network. Without the proxy's header, all such callers count as one address for failed logins.
 - **A stranger** can reach `/healthz`; everything else answers 401. Request sizes and failed logins are limited. Failed logins are counted by the address in a header that the proxy in front sets, so the service must not be reachable without that proxy. They are counted in memory, so there can be only one copy of the service. Flooding the service only makes CI run every test.
 - **Memory, connections and slow callers**. The container has 512 MiB. Request bodies are read into memory, so all the bodies being read at one time share two budgets of 32 MiB each. One is for bodies whose GitHub login was already checked before they were read: its signature with a key the service already has, and its claims. That proves only that GitHub signed the login for this service. Whether the repository is on our list is known only after a worker asks Postgres. The other budget is for everything else, repository tokens included, since anyone can make one up in the right form. Each body counts as at least 64 KiB, so each budget holds at most 512 bodies, and a body without a length counts as 6 MiB. A body that doesn't fit gets 503 at once, before it is sent, and lookups go on. A body keeps its room until a worker has answered it, however long it waits. If it stops halfway, its room comes back 65 seconds after its headers, because by then Blood has surely ended it.
   - **A request must arrive within 60 seconds,** head and body together, with no pause over 10 seconds. An honest save of 5 MiB therefore needs about 90 KB/s on average. Connections waiting for their next request are dropped after 60 seconds.
@@ -198,6 +204,7 @@ Every answer says `Cache-Control: no-store`, so that no cache can hand out an ol
   - **What the service expects in front of it:** an HTTP proxy that forwards a request only once its headers are complete, and a network policy that lets only that proxy reach the service. Headers that keep trickling in hold one of the 1,024 places for up to 60 seconds. Either budget can be used up, and the memory limit still holds. A stranger can fill the one for logins that aren't checked before the body, and anyone with their own GitHub repository can fill the other. Saves in that budget then get 503 for a while; lookups go on.
 - **Pull requests from forks** normally can't get GitHub's token, so they run everything. Déjà vu must not be used in `pull_request_target` workflows.
 - **A leaked agent token** shows one repository's test names, branches and commits, and could record false results there until revoked. Test output is never stored.
+- **A leaked overview token** shows every repository's name and numbers, and the branches and names of the six latest failures. It can't save or change anything. To replace it, change the setting and restart the service.
 
 ## 7. When the service is down or slow
 

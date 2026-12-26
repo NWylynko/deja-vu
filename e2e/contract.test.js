@@ -10,11 +10,12 @@ const logins = read("logins.json");
 const cases = readdirSync(`${root}contract/cases`).flatMap((file) => read(`cases/${file}`));
 
 let running;
-before(async () => { running = await startService(); });
+const overviewToken = randomBytes(32).toString("hex");
+before(async () => { running = await startService({ settings: { DEJAVU_OVERVIEW_TOKEN: overviewToken } }); });
 after(() => running.stop());
 
 /** Compares an answer with a case. `seen` holds the placeholders met so far. */
-function matches(actual, expected, seen) {
+function matches(actual, expected, seen, partial) {
   const placeholder = typeof expected === "string" && expected.match(/^\{\{(\*|\w+)\}\}$/)?.[1];
   if (placeholder) {
     if (typeof actual !== "string" || actual === "") return false;
@@ -24,15 +25,15 @@ function matches(actual, expected, seen) {
   }
   if (Array.isArray(expected)) {
     const left = [...actual];
-    return left.length === expected.length && expected.every((item) => {
+    return (partial || left.length === expected.length) && expected.every((item) => {
       const at = left.findIndex((candidate) => {
         const trial = { ...seen };
-        return matches(candidate, item, trial) && Object.assign(seen, trial);
+        return matches(candidate, item, trial, partial) && Object.assign(seen, trial);
       });
       return at >= 0 && left.splice(at, 1);
     });
   }
-  if (expected && typeof expected === "object") return Object.keys(expected).every((key) => matches(actual?.[key], expected[key], seen));
+  if (expected && typeof expected === "object") return Object.keys(expected).every((key) => matches(actual?.[key], expected[key], seen, partial));
   return actual === expected;
 }
 
@@ -46,6 +47,7 @@ for (const one of cases) {
       if (name === undefined) return undefined;
       const login = logins[name];
       if (login.github) return running.issuer.token(repositories.A, login.github);
+      if (login.overviewToken !== undefined) return login.overviewToken ? overviewToken : randomBytes(32).toString("hex");
       if (login.repositoryToken === null) return `dejavu_${randomBytes(32).toString("hex")}`;
       return login.revoked ? revoked : tokens[login.repositoryToken];
     };
@@ -56,11 +58,11 @@ for (const one of cases) {
       const query = step.query ? `?${new URLSearchParams(step.query)}` : "";
       return running.call(step.method, step.path + query, { token: tokenOf(step.login), body, address });
     };
-    const compare = (answer, { status, headers = {}, body }) => {
+    const compare = (answer, { status, headers = {}, body, partial }) => {
       const got = `${answer.status} ${JSON.stringify(answer.body)}`;
       assert.ok([status].flat().includes(answer.status), `${got} is not ${status}`);
       for (const [name, value] of Object.entries(headers)) assert.equal(answer.headers.get(name), value);
-      if (body) assert.ok(matches(answer.body, body, seen), `${got} is not ${JSON.stringify(body)}`);
+      if (body) assert.ok(matches(answer.body, body, seen, partial), `${got} is not ${JSON.stringify(body)}`);
     };
     for (const step of one.steps) {
       if (step.atOnce) {

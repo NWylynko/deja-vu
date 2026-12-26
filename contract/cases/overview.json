@@ -1,0 +1,216 @@
+[
+  {
+    "name": "The overview's token shows a failure that still blocks",
+    "rules": ["overview", "overview-token", "never-cached"],
+    "steps": [
+      {
+        "login": "token-a",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [
+            {"name": "example.com/shop/cart TestAdd", "outcome": "failed", "milliseconds": 12},
+            {"name": "example.com/shop/cart TestRemove", "outcome": "passed", "milliseconds": 8}
+          ]
+        },
+        "expect": {"status": 201, "body": {"id": "00000000-0000-4000-8000-000000000001", "recordedAt": "{{time1}}"}}
+      },
+      {
+        "login": "overview",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 200,
+          "headers": {"Cache-Control": "no-store"},
+          "body": {
+            "now": "{{*}}",
+            "repositories": [{"lastRunAt": "{{time1}}", "runs": 1, "passed": 1, "failed": 1, "milliseconds": 20}],
+            "failures": {
+              "shown": [
+                {
+                  "branch": "agent/cart",
+                  "suite": "unit",
+                  "name": "example.com/shop/cart TestAdd",
+                  "recordedAt": "{{time1}}"
+                }
+              ]
+            }
+          },
+          "partial": true
+        }
+      }
+    ]
+  },
+  {
+    "name": "No other login opens the overview",
+    "rules": ["overview-token", "login-required"],
+    "steps": [
+      {
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "overview-wrong",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "token-a-revoked",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "token-unknown",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "github-a",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "github-push",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "overview",
+        "method": "GET",
+        "path": "/v1/overview",
+        "expect": {"status": 200, "body": {"now": "{{*}}"}, "partial": true}
+      }
+    ]
+  },
+  {
+    "name": "The overview's token opens nothing else",
+    "rules": ["overview-token"],
+    "steps": [
+      {
+        "login": "overview",
+        "method": "POST",
+        "path": "/v1/runs",
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "tree": "1111111111111111111111111111111111111111",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch": "agent/cart",
+          "suite": "unit",
+          "environment": {"os": "linux", "arch": "x64", "language": "go@1.27.5"},
+          "rerun": false,
+          "completion": "complete",
+          "results": [
+            {"name": "example.com/shop/cart TestAdd", "outcome": "failed", "milliseconds": 12},
+            {"name": "example.com/shop/cart TestRemove", "outcome": "passed", "milliseconds": 8}
+          ]
+        },
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "overview",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "overview",
+        "method": "DELETE",
+        "path": "/v1/branches/agent%2Fcart",
+        "expect": {
+          "status": 401,
+          "headers": {"WWW-Authenticate": "Bearer"},
+          "body": {"code": "unauthorized", "message": "{{*}}"}
+        }
+      },
+      {
+        "login": "token-a",
+        "method": "GET",
+        "path": "/v1/results",
+        "query": {
+          "tree": "1111111111111111111111111111111111111111",
+          "suite": "unit",
+          "os": "linux",
+          "arch": "x64",
+          "language": "go@1.27.5"
+        },
+        "expect": {"status": 200, "body": {"complete": false, "now": "{{*}}", "results": []}}
+      }
+    ]
+  },
+  {
+    "name": "The overview takes no query parameters",
+    "rules": ["strict-requests"],
+    "steps": [
+      {
+        "login": "overview",
+        "method": "GET",
+        "path": "/v1/overview",
+        "query": {"repository": "example/shop"},
+        "expect": {"status": 400, "body": {"code": "invalid_request", "message": "{{*}}"}}
+      }
+    ]
+  }
+]
