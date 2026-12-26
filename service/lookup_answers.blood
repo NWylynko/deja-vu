@@ -1,0 +1,237 @@
+/// The answers to lookups while they are made and sent. They are kept in pieces, and each piece goes once it is sent.
+namespace dejavu_service
+
+/// The longest answer.
+pub const MAX_ANSWER_BYTES: u64 = 67_108_864
+/// An answer of one piece is sent whole. A longer one goes piece by piece, and its connection closes after it.
+pub const ANSWER_PIECE_BYTES: u64 = 65_536
+/// A longer answer is a large one. Those take turns, and no other answer waits for them.
+pub const LARGE_ANSWER_BYTES: u64 = 4_194_304
+/// The others of more than one piece share this while they are sent. One that doesn't fit takes a turn too.
+priv const SHARED_ANSWER_BYTES: u64 = 33_554_432
+/// How long a caller may take to read an answer. Blood gives those it sends whole just as long.
+priv const READING_NS: u64 = 30_000_000_000
+
+/// This lookup needs a turn and there is none now. It starts again when its turn comes, without keeping a worker until then.
+pub struct NeedsTurn {}
+
+priv enum LookupStep {
+    /// Waits for a worker, or has one.
+    Working,
+    /// Stopped to wait for its turn. Blood's server hasn't heard of that yet.
+    Stopped,
+    Waiting,
+    Sending,
+    /// Nothing is left to keep, but Blood's server isn't done with it.
+    Finished,
+}
+
+priv struct Lookup {
+    meta: http.RequestMeta, step: LookupStep, has_turn: bool, caller_gone: bool,
+    /// To start again.
+    request: Option<http.Request>,
+    pieces: Vec<Vec<u8>>, sent: u64, bytes_left: u64, read_until: u64,
+}
+
+priv struct Turn { meta: http.RequestMeta, request: http.Request }
+
+pub struct LookupAnswers { lookups: std.sync.Shared<std.sync.Mutex<Vec<Lookup>>> }
+
+pub fn LookupAnswers.new() -> LookupAnswers { LookupAnswers { lookups: std.sync.Shared.new_mutex([]) } }
+
+pub fn LookupAnswers.close(move answers: LookupAnswers) {
+    let LookupAnswers { lookups } = move answers
+    std.sync.Shared.release_mutex(move lookups)
+}
+
+priv fn find_lookup(lookups: Vec<Lookup>, meta: http.RequestMeta) -> Option<u64> {
+    for i in 0..lookups.len() { if lookups[i].meta.request_id == meta.request_id { return .Some(i) } }
+    .None
+}
+
+priv fn drop_answer(mut lookup: Lookup) {
+    lookup.step = .Finished
+    lookup.has_turn = false
+    lookup.pieces = []
+    lookup.bytes_left = 0
+}
+
+/// Whether the turn is free. An answer that took too long to read loses it, and is cut off.
+priv fn is_turn_free(mut lookups: Vec<Lookup>, now: u64) -> bool {
+    drop_unread(mut lookups, now)
+    for lookup in lookups { if lookup.has_turn { return false } }
+    true
+}
+
+priv fn drop_unread(mut lookups: Vec<Lookup>, now: u64) {
+    for lookup in mut lookups { if lookup.step is .Sending && now > lookup.read_until { drop_answer(mut lookup) } }
+}
+
+pub fn LookupAnswers.begin(answers: LookupAnswers, meta: http.RequestMeta) {
+    std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        lookups.push(Lookup { meta, step: .Working, has_turn: false, caller_gone: false, request: .None, pieces: [], sent: 0, bytes_left: 0, read_until: 0 })
+    })
+}
+
+/// For a large answer, before it goes on.
+pub fn LookupAnswers.take_turn(answers: LookupAnswers, meta: http.RequestMeta) needs { std.sys.Clock } fails { NeedsTurn } {
+    let may_go_on = std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        let .Some(i) = find_lookup(lookups, meta) else { return false }
+        if lookups[i].has_turn { return true }
+        let others_wait = false
+        for lookup in lookups { if lookup.step is .Stopped | .Waiting { others_wait = true } }
+        if others_wait || !is_turn_free(mut lookups, std.sys.Clock.now()) { return false }
+        lookups[i].has_turn = true
+        true
+    })
+    if !may_go_on { fail NeedsTurn {} }
+}
+
+/// Keeps a whole answer, to be sent piece by piece.
+pub fn LookupAnswers.send(answers: LookupAnswers, meta: http.RequestMeta, move pieces: Vec<Vec<u8>>, bytes: u64) needs { std.sys.Clock } fails { NeedsTurn } {
+    let fits = std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        let now = std.sys.Clock.now()
+        drop_unread(mut lookups, now)
+        let .Some(i) = find_lookup(lookups, meta) else { return false }
+        if lookups[i].caller_gone { return true }
+        if !lookups[i].has_turn {
+            let used: u64 = 0
+            for lookup in lookups { if !lookup.has_turn { used += lookup.bytes_left } }
+            if used + bytes > SHARED_ANSWER_BYTES { return false }
+        }
+        lookups[i].step = .Sending
+        lookups[i].pieces = std.mem.take(mut pieces)
+        lookups[i].bytes_left = bytes
+        lookups[i].read_until = now + READING_NS
+        true
+    })
+    if !fits { fail NeedsTurn {} }
+}
+
+/// Keeps the request until its turn.
+pub fn LookupAnswers.stop(answers: LookupAnswers, meta: http.RequestMeta, move request: http.Request) {
+    std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        let .Some(i) = find_lookup(lookups, meta) else { return }
+        if lookups[i].caller_gone { return }
+        lookups[i].step = .Stopped
+        lookups[i].has_turn = false
+        lookups[i].request = .Some(std.mem.replace(mut request, empty_request(request)))
+    })
+}
+
+/// Takes a request that only lends itself, without its body: a lookup has no use for one.
+pub fn take_without_body(mut request: http.Request) -> http.Request {
+    let span = request.body_span
+    let kept = if span.len > 0 { span.off.to_u64() } else { request.rx.len() }
+    let head = std.bytes.Bytes.new()
+    head.push_bytes(request.rx.view_of()[0..kept])
+    request.rx = move head
+    request.body_span = std.bytes.Span { off: 0, len: 0 }
+    let empty = empty_request(request)
+    std.mem.replace(mut request, move empty)
+}
+
+priv fn empty_request(request: http.Request) -> http.Request {
+    http.Request { head: request.head, body_span: request.body_span, rx: std.bytes.Bytes.new() }
+}
+
+/// The worker is done with it. Unless it is to be sent or waits, nothing of it is kept.
+pub fn LookupAnswers.leave_worker(answers: LookupAnswers, meta: http.RequestMeta) {
+    std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        let .Some(i) = find_lookup(lookups, meta) else { return }
+        if lookups[i].caller_gone {
+            lookups.retain({ lookup => lookup.meta.request_id != meta.request_id })
+        } else if lookups[i].step is .Working {
+            drop_answer(mut lookups[i])
+        }
+    })
+}
+
+/// Blood's server is done with the request: it was answered, or the caller is gone. True if another one may get the turn now.
+pub fn LookupAnswers.end(answers: LookupAnswers, meta: http.RequestMeta) -> bool {
+    std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        let .Some(i) = find_lookup(lookups, meta) else { return false }
+        let had_turn = lookups[i].has_turn
+        if lookups[i].step is .Working {
+            lookups[i].caller_gone = true
+            return false
+        }
+        lookups.retain({ lookup => lookup.meta.request_id != meta.request_id })
+        had_turn
+    })
+}
+
+pub fn LookupAnswers.next_piece(answers: LookupAnswers, meta: http.RequestMeta, mut out: std.bytes.Bytes) -> http.PullStep {
+    std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        let .Some(i) = find_lookup(lookups, meta) else { return .Abort }
+        // Not read in time.
+        if !(lookups[i].step is .Sending) { return .Abort }
+        let at = lookups[i].sent
+        let piece = std.mem.take(mut lookups[i].pieces[at])
+        out.push_bytes(piece)
+        lookups[i].sent += 1
+        lookups[i].bytes_left -= piece.len()
+        if lookups[i].sent == lookups[i].pieces.len() { .Done } else { .More }
+    })
+}
+
+/// Whether the worker on this connection stopped its lookup, instead of answering it.
+priv fn LookupAnswers.now_waits(answers: LookupAnswers, conn: http.ConnId) -> bool {
+    std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        for lookup in mut lookups {
+            if lookup.step is .Stopped && lookup.meta.conn_id == conn {
+                lookup.step = .Waiting
+                return true
+            }
+        }
+        false
+    })
+}
+
+/// The lookup that waited longest, if the turn is free.
+priv fn LookupAnswers.next_turn(answers: LookupAnswers) -> Option<Turn> needs { std.sys.Clock } {
+    std.sync.Shared.with_mutex(answers.lookups, { mut lookups =>
+        for i in 0..lookups.len() {
+            if lookups[i].step is .Waiting {
+                if !is_turn_free(mut lookups, std.sys.Clock.now()) { return .None }
+                let .Some(request) = std.mem.replace(mut lookups[i].request, .None) else { return .None }
+                lookups[i].step = .Working
+                lookups[i].has_turn = true
+                return .Some(Turn { meta: lookups[i].meta, request })
+            }
+        }
+        .None
+    })
+}
+
+/// Between Blood's server and the workers, on the thread that reads requests: gives waiting lookups to a worker in turn.
+pub layer LookupAnswers.Lane(answers: LookupAnswers): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        if meta.route_id == LOOK_UP_RESULTS { answers.begin(meta) }
+        let submitted = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+        if submitted is .Err(_) { answers.leave_worker(meta) }
+        submitted
+    }
+
+    /// Blood's server calls this each time it did something, and whenever it is woken.
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let done: Vec<http.OffloadResult<http.Outcome>> = []
+        let _ = http.WorkerLane.drain_into(reactor_id, mut done)
+        let count: u64 = 0
+        for result in move done {
+            if answers.now_waits(result.conn) { continue }
+            out.push(move result)
+            count += 1
+        }
+        if answers.next_turn() is .Some(turn) {
+            let Turn { meta, request } = move turn
+            if http.WorkerLane.try_submit(reactor_id, meta.conn_id, meta, move request, .Empty) is .Err(_) {
+                answers.leave_worker(meta)
+                out.push(http.OffloadResult { conn: meta.conn_id, value: .Reply(unavailable("no worker for a lookup that waited")) })
+                count += 1
+            }
+        }
+        count
+    }
+    ..
+}

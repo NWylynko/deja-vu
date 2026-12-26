@@ -4,16 +4,23 @@ namespace dejavu_service
 pub struct ResultsQuery { tree: str = "", suite: str = "", os: str = "", arch: str = "", language: str = "" }
 
 @derive(std.Json)
-pub struct Results { complete: bool, now: str, results: Vec<CountedResult> }
-
-@derive(std.Json)
 pub struct CountedResult { name: str, @std.Json(omit_empty) title: str, outcome: str, recordedAt: str, runId: str, commit: str }
+
+/// Whether the answer will surely be a large one. Takes a fraction of the time it takes to make it.
+priv const IS_SURELY_LARGE: str = """
+select (count(distinct results.test_id) * $SHORTEST_RESULT_BYTES > $LARGE_ANSWER_BYTES)::text
+from runs join results on results.run_id = runs.id
+where repository_id = $1::bigint and tree = $2 and suite = $3 and os = $4 and arch = $5 and language = $6
+"""
+/// Every result has at least the names of its fields, a time, a UUID and a commit.
+priv const SHORTEST_RESULT_BYTES: u64 = 170
 
 /// Always at least one row, so an empty answer still has the time.
 ///
 /// A run made again on purpose replaces a test's earlier results. After that, a failure beats a
 /// pass, and the latest of either is shown.
-priv const COUNTED_RESULTS: str = """
+priv const OPEN_COUNTED_RESULTS: str = """
+declare counted_results no scroll cursor for
 with same_code as (
   select * from runs
   where repository_id = $1::bigint and tree = $2 and suite = $3 and os = $4 and arch = $5 and language = $6
@@ -36,22 +43,67 @@ from (select) as always
 left join (counted join tests on tests.id = counted.test_id) on true
 """
 
-pub fn look_up_results(mut db: pg.Conn, repository: str, q: ResultsQuery) -> Results
-    needs { std.sys.Net, std.sys.Poll } fails { pg.Error }
+priv const ROWS_AT_ONCE: u64 = 500
+
+/// `{ "complete", "now", "results" }`. Reads a few rows at a time, and keeps only their JSON.
+pub fn look_up_results(mut db: pg.Conn, repository: str, q: ResultsQuery, answers: LookupAnswers, meta: http.RequestMeta) -> http.Outcome
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { pg.Error, NeedsTurn, Unavailable }
 {
     let params = [
         pg.Param.text(repository), pg.Param.text(q.tree), pg.Param.text(q.suite),
         pg.Param.text(q.os), pg.Param.text(q.arch), pg.Param.text(q.language),
     ]
-    let rows = db.query(COUNTED_RESULTS, params, 2, .Auto)?.rows
-    let results: Vec<CountedResult> = []
-    for row in rows {
-        if row[2].is_none() { continue }
-        results.push(CountedResult {
-            name: cell(row[2]), outcome: cell(row[3]), recordedAt: cell(row[4]), runId: cell(row[5]), commit: cell(row[6]), title: cell(row[7]),
-        })
+    // Postgres limits each statement, and this all of them together.
+    let read_until = std.sys.Clock.now() + STATEMENT_SECONDS.to_u64() * 1_000_000_000
+    // Most large answers then wait before any work is done for them. The others are noticed below.
+    if cell(db.query(IS_SURELY_LARGE, params, 8, .Auto)?.rows[0][0]) == "true" {
+        answers.take_turn(meta)?
+        // The one before is done, so what it used goes back to the system.
+        let _ = std.mem.trim_heap()
     }
-    Results { complete: results.len() > 0 && cell(rows[0][1]) == "true", now: cell(rows[0][0]), results }
+    let pieces: Vec<Vec<u8>> = []
+    let piece = std.bytes.Bytes.new()
+    let full_pieces: u64 = 0
+    db.tx { mut tx =>
+        let _ = tx.exec(OPEN_COUNTED_RESULTS, params, 2, .Auto)?
+        let count: u64 = 0
+        loop {
+            let rows = tx.query("fetch $ROWS_AT_ONCE from counted_results", [], 0, .None)?.rows
+            if count == 0 {
+                let complete = rows[0][2].is_some() && cell(rows[0][1]) == "true"
+                piece.push_str("{\"complete\":$complete,\"now\":\"${cell(rows[0][0])}\",\"results\":[")
+            }
+            for row in rows {
+                if row[2].is_none() { continue }
+                if count > 0 { piece.push_byte(',') }
+                count += 1
+                piece.push_str(std.json.encode(CountedResult {
+                    name: cell(row[2]), outcome: cell(row[3]), recordedAt: cell(row[4]), runId: cell(row[5]), commit: cell(row[6]), title: cell(row[7]),
+                }))
+                if piece.len() >= ANSWER_PIECE_BYTES {
+                    full_pieces += piece.len()
+                    pieces.push(std.bytes.Bytes.into_vec(std.mem.replace(mut piece, std.bytes.Bytes.new())))
+                    if full_pieces > LARGE_ANSWER_BYTES { answers.take_turn(meta)? }
+                }
+            }
+            if rows.len() < ROWS_AT_ONCE { break }
+            if std.sys.Clock.now() > read_until { fail Unavailable { reason: "reading the results took over $STATEMENT_SECONDS seconds" } }
+            if full_pieces > MAX_ANSWER_BYTES { break }
+        }
+    }?
+    piece.push_str("]}")
+    let bytes = full_pieces + piece.len()
+    if bytes > MAX_ANSWER_BYTES {
+        std.sys.Stdio.eprintln("internal error: the answer is too long, so the connection is closed without one")
+        return .Abort
+    }
+    if pieces.len() == 0 { return .Reply(http.Response { status: 200, content_type: "application/json", headers: "", body: .Bytes(std.bytes.Bytes.into_vec(move piece)) }) }
+    pieces.push(std.bytes.Bytes.into_vec(move piece))
+    answers.send(meta, move pieces, bytes)?
+    let headers = http.ClientHeaders.new()
+    let added = try { headers.set("Content-Type", "application/json")? }
+    assert added is .Ok(_)
+    .Pull { head: http.ResponseHead { status: 200, headers } }
 }
 
 /// Reads the query strictly, because a newer command may rely on a parameter this service overlooks.
