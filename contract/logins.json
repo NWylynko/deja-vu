@@ -3,6 +3,8 @@
   "token-b": { "about": "A valid token for repository B.", "repositoryToken": "B" },
   "token-a-revoked": { "about": "A token for repository A that was revoked.", "repositoryToken": "A", "revoked": true },
   "token-unknown": { "about": "A well-formed token the service never issued.", "repositoryToken": null },
+  "overview": { "about": "The overview's token.", "overviewToken": true },
+  "overview-wrong": { "about": "Another token of the same length.", "overviewToken": null },
 
   "github-a": { "about": "A valid GitHub token for repository A.", "github": {} },
   "github-expired": { "about": "It expired an hour ago.", "github": { "expiresIn": -3600 } },

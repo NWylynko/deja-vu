@@ -1,0 +1,97 @@
+/// `GET /v1/overview`: recent runs and blocking failures of every repository, for the operator's dashboard.
+namespace dejavu_service
+
+priv const MIN_OVERVIEW_TOKEN_LENGTH: u64 = 32
+
+/// The one login that opens the overview. Without a hash there is no overview.
+pub struct OverviewAccess {
+    token_hash: Option<str>,
+    /// One is made at a time, so that however slow it is, the other workers are left for lookups and saves.
+    being_made: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+pub fn OverviewAccess.new(token: Option<str>) -> OverviewAccess needs { LibCrypto } fails { BadSetting } {
+    let token_hash: Option<str> = .None
+    if token is .Some(text) {
+        // Never says what the token is, because this goes to the log.
+        if text.len() < MIN_OVERVIEW_TOKEN_LENGTH { fail BadSetting { reason: "DEJAVU_OVERVIEW_TOKEN is shorter than $MIN_OVERVIEW_TOKEN_LENGTH characters" } }
+        if text.starts_with(TOKEN_PREFIX) { fail BadSetting { reason: "DEJAVU_OVERVIEW_TOKEN starts with $TOKEN_PREFIX, as only a repository's token does" } }
+        for i in 0..text.len() {
+            if text.byte(i) <= 0x20 || text.byte(i) >= 0x7f { fail BadSetting { reason: "DEJAVU_OVERVIEW_TOKEN has a space, a line end or a character that isn't ASCII" } }
+        }
+        token_hash = .Some(sha256_hex(text))
+    }
+    OverviewAccess { token_hash, being_made: std.sync.Shared.new_atomic(false) }
+}
+
+pub fn OverviewAccess.close(move access: OverviewAccess) {
+    let OverviewAccess { being_made, .. } = move access
+    std.sync.Shared.release_atomic(move being_made)
+}
+
+pub fn OverviewAccess.check_login(access: OverviewAccess, token: str) needs { LibCrypto } fails { Refused } {
+    let .Some(hash) = access.token_hash else { fail Refused { reason: "there is no overview" } }
+    if !is_same_hash(sha256_hex(token), hash) { fail Refused { reason: "not the overview's token" } }
+}
+
+pub fn OverviewAccess.start(access: OverviewAccess) fails { Unavailable } {
+    let taken = std.sync.Shared.with(access.being_made, { flag => std.sync.Atomic.swap(flag, true, .SeqCst) })
+    if taken { fail Unavailable { reason: "another overview is being made" } }
+}
+
+pub fn OverviewAccess.finish(access: OverviewAccess) {
+    std.sync.Shared.with(access.being_made, { flag => std.sync.Atomic.store(flag, false, .SeqCst) })
+}
+
+/// The whole answer, as JSON without the fields that have no value. One statement, so one time limit and one moment.
+///
+/// `blocking` follows the rule in results.blood: a failure counts unless a run made again on purpose
+/// replaced it later. It starts from the few failures, because going through every result takes seconds.
+/// Of a test's failures on the same code, the latest on a branch that is still there is shown.
+priv const MAKE_OVERVIEW: str = """
+with last_day as (
+  select runs.repository_id, count(distinct runs.id) as runs,
+    count(*) filter (where outcome = 'passed') as passed, count(*) filter (where outcome = 'failed') as failed,
+    coalesce(sum(milliseconds), 0) as milliseconds
+  from runs left join results on results.run_id = runs.id
+  where recorded_at > now() - interval '24 hours'
+  group by runs.repository_id
+), blocking as (
+  select distinct on (repository_id, tree, suite, os, arch, language, test_id) runs.*, results.test_id, results.title
+  from runs join results on results.run_id = runs.id
+  where recorded_at > now() - interval '7 days' and branch_deleted_at is null and outcome = 'failed' and not exists (
+    select from runs as again join results as replacing on replacing.run_id = again.id
+    where again.rerun and again.id > runs.id and replacing.test_id = results.test_id
+      and (again.repository_id, again.tree, again.suite, again.os, again.arch, again.language)
+        = (runs.repository_id, runs.tree, runs.suite, runs.os, runs.arch, runs.language)
+  )
+  order by repository_id, tree, suite, os, arch, language, test_id, id desc
+), latest as (
+  select * from blocking order by recorded_at desc, id desc, test_id limit 6
+)
+select json_strip_nulls(json_build_object(
+  'now', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+  'repositories', (
+    select coalesce(json_agg(json_build_object(
+      'name', name, 'runs', coalesce(runs, 0), 'passed', coalesce(passed, 0), 'failed', coalesce(failed, 0), 'milliseconds', coalesce(milliseconds, 0),
+      'lastRunAt', (select to_char(max(recorded_at) at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') from runs where repository_id = repositories.id)
+    ) order by coalesce(runs, 0) desc, name, id), '[]')
+    from repositories left join last_day on repository_id = id
+  ),
+  'failures', json_build_object(
+    'total', (select count(*) from blocking),
+    'shown', (
+      select coalesce(json_agg(json_build_object(
+        'repository', repositories.name, 'branch', branch, 'suite', latest.suite, 'name', tests.name, 'title', title,
+        'recordedAt', to_char(recorded_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      ) order by recorded_at desc, latest.id desc, test_id), '[]')
+      from latest join repositories on repositories.id = latest.repository_id join tests on tests.id = test_id
+    )
+  )
+))::text
+"""
+
+pub fn make_overview(mut db: pg.Conn) -> http.Outcome needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let json = cell(db.query(MAKE_OVERVIEW, [], 13, .Auto)?.rows[0][0])
+    .Reply(http.Response { status: 200, content_type: "application/json", headers: "", body: .Bytes(std.bytes.of_str(json)) })
+}
