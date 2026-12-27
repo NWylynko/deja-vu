@@ -1,7 +1,7 @@
 // The safety net. Each fake `dejavu` below is wrong in its own way.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { everything, startWorld, until } from "./project.js";
@@ -11,12 +11,7 @@ let world;
 before(async () => { world = await startWorld(); });
 after(() => world.stop());
 
-const fakeTool = (script) => {
-  const path = mkdtempSync(join(world.folder, "fake-"));
-  writeFileSync(join(path, "dejavu"), `#!/bin/sh\n${script}\n`);
-  chmodSync(join(path, "dejavu"), 0o755);
-  return path;
-};
+const fakeTool = (script) => world.fakeTool(script);
 const verdict = (line) => `echo '${line}' > "$DEJAVU_REPORT_DIR/verdict"`;
 const broken = {
   "is missing": null,
@@ -62,7 +57,7 @@ tries=0; until [ -s "$KILLS" ] || [ $tries = 100 ]; do sleep 0.1; tries=$((tries
     writeFileSync(program, script.replace("\n", `\nkill() { echo "$2" >> "$KILLS"; }\n`), { mode: 0o755 });
     let scriptPid;
     const { status, ran, output } = await world.run(world.shop(), {
-      tool, program, detached: true, env: { DEJAVU_HANG_LIMIT: "1", KILLS: kills }, during: ({ pid }) => { scriptPid = pid; },
+      tool, program, detached: true, env: { DEJAVU_HANG_LIMIT: "1", DEJAVU_TOKEN: "x", KILLS: kills }, during: ({ pid }) => { scriptPid = pid; },
     });
     const numbers = (file) => readFileSync(file, "utf8").trim().split("\n").map(Number);
     const asked = numbers(kills);
@@ -111,7 +106,7 @@ test("safety net: no broken dejavu can make `check` say that everything passed",
     "says failed but exits 0": "echo failed",
   };
   await Promise.all(Object.entries(checks).map(async ([what, script]) => {
-    const { status, stdout, output } = await world.check(at, { tool: script === null ? null : fakeTool(script), env: { DEJAVU_HANG_LIMIT: "2" }, detached: true });
+    const { status, stdout, output } = await world.check(at, { tool: script === null ? null : fakeTool(script), env: { DEJAVU_HANG_LIMIT: "2", DEJAVU_TOKEN: "x" }, detached: true });
     assert.deepEqual([status, stdout], [0, "run\n"], `${what}: ${output}`);
   }));
 });
@@ -132,7 +127,7 @@ async function used(at, { env = {}, option = [], command = ["sh", "-c", "echo pl
   });
   const usedIt = existsSync(asked);
   assert.equal(result.status, usedIt ? 0 : 3, result.output);
-  return { usedIt, asked: usedIt && readFileSync(asked, "utf8"), output: result.output };
+  return { usedIt, asked: usedIt && readFileSync(asked, "utf8"), output: result.output, stdout: result.stdout };
 }
 
 test("dev image: dejavu is used in the image that the code names, whatever its name and tag", async () => {
@@ -196,7 +191,7 @@ test("dev image: --outside-dev-image counts only before `--`, and dejavu never s
   assert.ok(usedIt);
   assert.equal(asked, `[run][--suite][unit][--rerun][--]${rest}`);
 
-  const { usedIt: without, output } = await used(at, { command: ["sh", "-c", 'printf "[%s]" "$@"; exit 3', "sh", ...command] });
+  const { usedIt: without, stdout } = await used(at, { command: ["sh", "-c", 'printf "[%s]" "$@"; exit 3', "sh", ...command] });
   assert.equal(without, false, "after `--` it is the test command's");
-  assert.ok(output.endsWith(rest), output);
+  assert.ok(stdout.endsWith(rest), stdout);
 });

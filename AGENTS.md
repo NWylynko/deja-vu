@@ -16,7 +16,7 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `service/`: the service, its operator's commands and its image. `http_api.blood` holds the calls, and `migrations.blood` the tables: never change a released migration, add one.
 - `command/`: the `dejavu` command. `framework.blood` says how a test framework plugs in: one file each, and never a claim that a run was complete, only reasons why it wasn't. `node_reporter.blood`, `vitest_reporter.blood` and `playwright_reporter.blood` hold the JavaScript that Node, Vitest and Playwright load, and `reporter_lines.blood` reads what they write.
 - `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
-- `scripts/dejavu`: the safety net each project commits. It doesn't trust the command.
+- `scripts/dejavu`: the safety net each project commits. It doesn't trust the command. It gets the login from the project's own `scripts/dejavu-token`, which this repository doesn't have yet.
 - `action.yml` and `action/`: the GitHub action projects use. `deleted-branch/` is the small one that reports a deleted branch, and `examples/` has a workflow for each.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
 - `.dev-image`: one line, the published dev image that CI and agents' workspaces use, by digest.
