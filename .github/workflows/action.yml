@@ -42,7 +42,8 @@ jobs:
         run: |
           cp -r deja-vu/e2e/action-shop/. .
           git init --quiet
-          echo /deja-vu/ >> .git/info/exclude
+          # `dejavu` records nothing if a rule that isn't committed, as in .git/info/exclude, hides files.
+          echo /deja-vu/ >> .gitignore
           git add .
           git -c user.name=test -c user.email=test@example.com commit --quiet --message test
 
@@ -103,10 +104,11 @@ jobs:
         id: failed
         continue-on-error: true
         with: { suites: unit }
-      - name: A recorded failure fails at once, and running it again on purpose runs only that test
+      # Go runs a package in one process, so any of its tests can have caused the failure.
+      - name: A recorded failure fails at once, and running it again on purpose runs its whole package
         run: |
           ./expect 1 ""
-          ATTEMPT=2 ./expect 0 "TestPay"
+          ATTEMPT=2 ./expect 0 "TestAdd TestPay"
 
       - uses: ./deja-vu
         id: passed
