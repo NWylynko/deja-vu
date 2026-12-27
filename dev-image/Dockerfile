@@ -48,8 +48,8 @@ RUN mkdir /usr/share/doc/gitleaks \
 
 # The release that action/start installs, so that agents' test results are recorded. e2e/dev-image.test.js
 # compares them. In a folder of its own, which the tests of `dejavu` leave out of PATH.
-ARG DEJAVU_VERSION=0.4.0
-ARG DEJAVU_SHA256=395827622016a199f2de474291e7c2a73c5ca5454c64e5d008f170df4a301aaf
+ARG DEJAVU_VERSION=0.5.0
+ARG DEJAVU_SHA256=ee14bbef165feb6706e8121e7de5475d285187b9ca056776eb75b4a0445311e5
 ADD --checksum=sha256:${DEJAVU_SHA256} --chmod=755 https://github.com/NWylynko/deja-vu/releases/download/v${DEJAVU_VERSION}/dejavu-linux-x64 /opt/dejavu/bin/dejavu
 
 ENV BLOOD_CC=clang-16 \
