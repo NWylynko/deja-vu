@@ -1,0 +1,9 @@
+#!/bin/sh
+# Prints this repository's Déjà vu token, for scripts/dejavu, which never shows it. It needs a login for
+# Infisical, which each of our workspaces has. Without one it fails, and every test runs.
+set -eu
+export INFISICAL_DISABLE_TELEMETRY=1
+# Infisical's command wants the project's ID. This repository is public, so look it up by name.
+project=$(infisical secrets-manager projects list --output json --silent |
+  node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).find(({ name }) => name === "Déjà vu").id')
+exec infisical secrets get DEJAVU_TOKEN --projectId "$project" --env dev --path /deja-vu --plain --silent

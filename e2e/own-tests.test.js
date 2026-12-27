@@ -122,6 +122,19 @@ test("npm test: packages and a build left over from other code are made again be
   assert.deepEqual([second.status, second.ran], [0, []], second.output);
 });
 
+test("npm test and npm run check record by themselves: the login comes from scripts/dejavu-token, and the build and packages don't get it", async () => {
+  const at = ownProject({ ...contractProject, "scripts/dejavu-token": `#!/bin/sh\necho "$SECRET"\n` });
+  const { env: { DEJAVU_URL, DEJAVU_TOKEN: SECRET } } = await world.login({ own: true });
+  const env = { DEJAVU_URL, SECRET };
+  for (const [folder, args, expected] of [["e2e", ["test"], "packages new, build new"], ["contract", ["run", "check"], "checked, new packages"]]) {
+    const first = await world.run(at, { program: "npm", args, folder, env });
+    assert.deepEqual([first.status, first.ran], [0, [expected]], first.output);
+    const second = await world.run(at, { program: "npm", args, folder, env });
+    assert.deepEqual([second.status, second.ran], [0, []], second.output);
+    assert.ok(!(first.output + second.output).includes(SECRET), "the token is in the output");
+  }
+});
+
 test("npm test: with a setting that makes the tests about something else, nothing runs or is recorded", async () => {
   const at = ownProject();
   const { env } = await world.login();
