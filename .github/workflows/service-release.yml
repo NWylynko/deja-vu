@@ -52,7 +52,7 @@ jobs:
     if: needs.pick.outputs.release == 'yes'
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-eef208400d78@sha256:4c1ae7ebc24a48c303fb547d1cce41e0ec1f04a3bcbf83739f3c8e58b5d20ab3
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-661dff310c0e@sha256:5c5915ce76ec9da4d5d1020e4451cc6260aecedc54a5ac4c80b28393dd393e4a
       options: --init
     timeout-minutes: 20
     permissions:
