@@ -410,6 +410,27 @@ for (const [helper, slow] of Object.entries({
   assert.deepEqual(leftFolders(TMPDIR), {});
 });
 
+// Files would otherwise be written to the top of the disk, which only a missing permission prevents.
+test("Node: if mktemp says that all is well but names no folder, every test runs and the last line says so", async () => {
+  const at = project({ "a.test.mjs": `test("adds", () => mark("adds"));\n` });
+  const real = execFileSync("sh", ["-c", "command -v mktemp"], { encoding: "utf8" }).trim();
+  const { env } = await world.login();
+  const before = world.saved.length;
+  for (const [whose, mktemp, reason] of [
+    ["the script's", `exit 0`, /there is no temporary folder/],
+    ["dejavu's", `if [ -e "$MADE" ]; then exit 0; fi; : > "$MADE"; exec ${real} "$@"`, /`mktemp` made no folder/],
+    ["dejavu's, by a relative name", `if [ -e "$MADE" ]; then echo somewhere; exit 0; fi; : > "$MADE"; exec ${real} "$@"`, /`mktemp` made no folder/],
+  ]) {
+    const tool = mkdtempSync(join(world.folder, "bad-"));
+    symlinkSync(join(world.realTool, "dejavu"), join(tool, "dejavu"));
+    writeFileSync(join(tool, "mktemp"), `#!/bin/sh\n${mktemp}\n`, { mode: 0o755 });
+    const { status, ran, output } = await run(at, { tool, env: { ...env, MADE: join(tool, "made") } });
+    assert.deepEqual([status, ran, world.saved.length], [0, ["adds"], before], `${whose}: ${output}`);
+    assert.match(output.trimEnd().split("\n").at(-1), /Nothing was recorded/, whose);
+    assert.match(output.trimEnd().split("\n").at(-1), reason, whose);
+  }
+});
+
 for (const [how, stop] of Object.entries(waysToStop)) test(`Node: a run interrupted by ${how} saves the files that ended, and leaves no program behind`, async () => {
   const at = project({ "a.test.mjs": `test("adds", () => mark("adds"));\n`, "b.test.mjs": `test("early", () => {});\ntest("waits", async () => { mark("waits"); await new Promise((resolve) => setTimeout(resolve, 3_600_000)); });\n` });
   const { env } = await world.login();

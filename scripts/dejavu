@@ -197,7 +197,7 @@ if [ "$1" = run ] && [ "$outside_dev_image" = no ]; then
 fi
 
 log_in || plain "$reason" "$@"
-report=$(mktemp -d) || plain "there is no temporary folder" "$@"
+{ report=$(mktemp -d) && [ -d "$report" ]; } || plain "there is no temporary folder" "$@"
 
 if [ "$1" = check ]; then
   DEJAVU_REPORT_DIR="$report" dejavu "$@" > "$report/answer" &
