@@ -77,7 +77,13 @@ plain() {
   while [ "$1" != "--" ]; do shift; done
   shift
   unset DEJAVU_TOKEN DEJAVU_URL DEJAVU_HANG_LIMIT ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
-  "$@" <&0 &
+  # In the background, a shell without job control makes a program ignore SIGINT and SIGQUIT, and the tests
+  # would inherit that. Where `env` can't undo it, as on a Mac, the line has to come before the tests.
+  if ! env --default-signal=INT,QUIT true 2>/dev/null; then
+    closing_line "$recorded for suite \`$suite\`: $reason." always
+    exec "$@"
+  fi
+  env --default-signal=INT,QUIT -- "$@" <&0 &
   tests=$!
   trap 'trap "" INT TERM HUP; kill_tree "$tests"; exit 130' INT TERM HUP
   wait "$tests"

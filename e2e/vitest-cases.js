@@ -2,10 +2,10 @@
 // file that makes these tests, so that they can run side by side. The call to `test` has to be in that file: `dejavu`
 // never records a test that comes from another one.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after } from "node:test";
-import { outcomes, startWorld, until } from "./project.js";
+import { leftFolders, outcomes, startWorld, until, waysToStop } from "./project.js";
 
 const language = `node@${process.versions.node}`;
 const command = ["vitest", "run"];
@@ -357,20 +357,24 @@ export default { getProvider: () => provider, startCoverage() {}, takeCoverage()
     assert.match(rerun.output, /coverage needs every test/);
   });
 
-  vitest("an interrupted run saves nothing, and no temporary files stay behind", async () => {
+  vitest("an interrupted run saves nothing, and no program and no temporary file stays behind", async () => {
     const at = project({ "a.test.js": fine("adds"), "b.test.js": `test("waits", { timeout: 3_600_000 }, async () => { mark("waits"); if (outside) await new Promise(() => {}); });\n` });
     const { env: login, clear } = await jam(at);
     const env = { ...login, TMPDIR: mkdtempSync(join(world.folder, "tmp-")) };
     const saved = world.saved.length;
-    const { status, output } = await run(at, { env, during: async (script) => {
-      await until(() => script.exitCode !== null || existsSync(at.marks) && world.seen(at).includes("waits"));
-      script.kill("SIGTERM");
-    } });
-    assert.deepEqual([status, world.saved.length], [130, saved], output);
+    for (const [how, stop] of Object.entries(waysToStop)) {
+      const { status, output } = await run(at, { env, detached: true, during: async (script) => {
+        await until(() => script.exitCode !== null || existsSync(at.marks) && world.seen(at).includes("waits"));
+        stop(script);
+      } });
+      assert.deepEqual([status, world.saved.length], [130, saved], `${how}: ${output}`);
+      await world.nothingLeft(at);
+      assert.deepEqual(leftFolders(env.TMPDIR), {}, how);
+    }
     clear();
     for (const options of [[], ["--no-skip"]]) assert.equal((await run(at, { env, options })).status, 0);
     // Vitest's own have names of 21 characters, and stay when it is killed.
-    assert.deepEqual(readdirSync(env.TMPDIR).filter((name) => name.startsWith("tmp.")), []);
+    assert.deepEqual(leftFolders(env.TMPDIR), {});
   });
   return cases;
 }

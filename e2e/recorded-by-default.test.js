@@ -2,10 +2,10 @@
 // scripts/dejavu gets the login from the project's scripts/dejavu-token. If nothing can be recorded, every
 // test still runs, and the last line says why.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { everything, startWorld, until } from "./project.js";
+import { everything, startWorld, until, waysToStop } from "./project.js";
 
 let world;
 before(async () => { world = await startWorld(); });
@@ -59,6 +59,18 @@ test("a login that is already set wins, and on GitHub the token command never ru
     const { status, ran, output } = await world.run(at, { env: { ...env, GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event } });
     assert.deepEqual([status, ran, called(), world.saved.length], [0, everything, false, saved], output);
     assert.deepEqual(counts(output), ["Nothing was recorded for suite `unit`: GitHub gave this job no login."]);
+  }
+});
+
+test("--no-skip leaves nothing out, also when the token comes by itself or DEJAVU_TOKEN is empty", async () => {
+  const { at, env, called } = await shopWithToken(givesToken);
+  assert.equal((await world.run(at, { env })).status, 0);
+  for (const more of [{}, { DEJAVU_TOKEN: "" }]) {
+    // An empty token is no token, so it doesn't make every test run.
+    const usual = await world.run(at, { env: { ...env, ...more } });
+    assert.deepEqual([usual.status, usual.ran], [0, []], usual.output);
+    const full = await world.run(at, { env: { ...env, ...more }, options: ["--no-skip"] });
+    assert.deepEqual([full.status, full.ran, called()], [0, everything, true], full.output);
   }
 });
 
@@ -177,18 +189,14 @@ test("with dejavu 0.4.0, which leaves no reason, the token command and the notic
   assert.match(uncommitted.output, /Commit first/);
 });
 
-for (const [how, stop] of Object.entries({
-  "the script alone": (script) => script.kill("SIGTERM"),
-  "Ctrl-C, which reaches every program": (script) => process.kill(-script.pid, "SIGINT"),
-})) {
-  test(`without dejavu, stopping the tests stops all of them: ${how}`, async () => {
-    const at = world.shop(`mark(strconv.Itoa(os.Getpid())); select {}`, { imports: ["strconv"] });
+for (const [how, stop] of Object.entries(waysToStop)) {
+  test(`without dejavu, ${how} stops the tests and leaves no program behind`, async () => {
+    const at = world.shop("select {}");
     const { status, output } = await world.run(at, { tool: null, detached: true, during: async (script) => {
-      await until(() => existsSync(at.marks) && world.seen(at).some((mark) => /^cart\.\d+$/.test(mark)));
+      await until(() => existsSync(at.marks) && world.seen(at).includes("cart.TestAdd"));
       stop(script);
     } });
     assert.equal(status, 130, output);
-    const pid = Number(readFileSync(at.marks, "utf8").match(/^cart\.(\d+)$/m)[1]);
-    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
+    await world.nothingLeft(at);
   });
 }

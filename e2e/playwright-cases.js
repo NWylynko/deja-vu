@@ -3,12 +3,12 @@
 // that file: `dejavu` never records a test that comes from another one. Only the test that says so starts the
 // machine's Chromium; the others need no page.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { after } from "node:test";
-import { outcomes, startWorld, until } from "./project.js";
+import { leftFolders, outcomes, startWorld, until, waysToStop } from "./project.js";
 
 const language = `node@${process.versions.node}`;
 const command = ["playwright", "test"];
@@ -375,19 +375,23 @@ test("looks right", async ({ page }) => { mark("looks right"); await page.goto("
     assert.deepEqual([first.status, last()[0]], [1, { "cart.spec.js › counts": "passed", "cart.spec.js › looks right": "failed" }], first.output);
   });
 
-  playwright("an interrupted run saves nothing, and no temporary files stay behind", async () => {
+  playwright("an interrupted run saves nothing, and no program and no temporary file stays behind", async () => {
     const at = project({ "a.spec.js": fine("adds"), "b.spec.js": `test("waits", async () => { test.setTimeout(0); mark("waits"); if (outside) await new Promise((resolve) => setInterval(resolve, 3_600_000)); });\n` });
     const { env: login, clear } = await jam(at);
     const env = { ...login, TMPDIR: mkdtempSync(join(world.folder, "tmp-")) };
     const saved = world.saved.length;
-    const { status, output } = await run(at, { env, during: async (script) => {
-      await until(() => script.exitCode !== null || existsSync(at.marks) && world.seen(at).includes("waits"));
-      script.kill("SIGTERM");
-    } });
-    assert.deepEqual([status, world.saved.length], [130, saved], output);
+    for (const [how, stop] of Object.entries(waysToStop)) {
+      const { status, output } = await run(at, { env, detached: true, during: async (script) => {
+        await until(() => script.exitCode !== null || existsSync(at.marks) && world.seen(at).includes("waits"));
+        stop(script);
+      } });
+      assert.deepEqual([status, world.saved.length], [130, saved], `${how}: ${output}`);
+      await world.nothingLeft(at);
+      assert.deepEqual(leftFolders(env.TMPDIR), {}, how);
+    }
     clear();
     for (const options of [[], ["--no-skip"]]) assert.equal((await run(at, { env, options })).status, 0);
-    assert.deepEqual(readdirSync(env.TMPDIR).filter((name) => name.startsWith("tmp.")), []);
+    assert.deepEqual(leftFolders(env.TMPDIR), {});
   });
   return cases;
 }
