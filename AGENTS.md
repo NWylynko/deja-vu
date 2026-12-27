@@ -16,7 +16,8 @@ Déjà vu remembers which tests passed or failed on which code, so CI doesn't ru
 - `service/`: the service, its operator's commands and its image. `http_api.blood` holds the calls, and `migrations.blood` the tables: never change a released migration, add one.
 - `command/`: the `dejavu` command. `framework.blood` says how a test framework plugs in: one file each, and never a claim that a run was complete, only reasons why it wasn't. `node_reporter.blood`, `vitest_reporter.blood` and `playwright_reporter.blood` hold the JavaScript that Node, Vitest and Playwright load, and `reporter_lines.blood` reads what they write.
 - `curl_fetch/`: outgoing HTTPS for both, through the `curl` program.
-- `scripts/dejavu`: the safety net each project commits. It doesn't trust the command. It gets the login from the project's own `scripts/dejavu-token`, which this repository doesn't have yet.
+- `scripts/dejavu`: the safety net each project commits. It doesn't trust the command. It gets the login from the project's own `scripts/dejavu-token`.
+- `scripts/dejavu-token`: prints this repository's token, which it reads from Infisical. Never put the token or the ID of the Infisical project in a file here.
 - `action.yml` and `action/`: the GitHub action projects use. `deleted-branch/` is the small one that reports a deleted branch, and `examples/` has a workflow for each.
 - `scripts/blood`: installs and runs the pinned Blood release. `scripts/build` builds both programs into `build/`.
 - `.dev-image`: one line, the published dev image that CI and agents' workspaces use, by digest.
@@ -54,7 +55,7 @@ cd e2e && npm test           # about nine minutes. Installs packages and builds 
 
 ### Déjà vu on its own tests
 
-Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then push. A pull request leaves out the tests that passed on exactly that code, in a workspace or in CI.
+**Commit, run `npm run check` in `contract/` and `npm test` in `e2e/`, wait until both have ended, then push that commit.** What passed is recorded without anything to set, and the pull request leaves it out. Open it only after the runs, because CI otherwise runs everything. If the last line says that nothing was recorded, it also says why.
 
 | Tests in CI | Through `dejavu` |
 | --- | --- |
@@ -69,7 +70,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 
 **What else always runs:** `scripts/blood check` and the build. They aren't tests.
 
-- **In a workspace on the dev image,** `dejavu` is installed. Set `DEJAVU_URL=https://dejavu.wylynko.dev` and `DEJAVU_TOKEN`. Without them, or with files that aren't committed, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
+- **In a workspace on the dev image,** `dejavu` is installed, and `scripts/dejavu-token` gives the login. With files that aren't committed, in an older image, or if a file is ignored only by a rule that isn't in `.gitignore`, every test runs and nothing is recorded. `npm test -- node.test.js` runs and records one file.
 - **All of it takes about 9 minutes in a workspace with two processors,** because two files run at a time, also in CI. The number is in `dejavu.json` and `e2e/run-tests`. Node alone would take one there, and three made a test run out of time. The tests mostly compute, so what makes them faster is less work: each start of Playwright costs a second.
 - **`.dev-image` names the image that results belong to,** and the safety net compares it with `DEV_IMAGE`, which a workspace sets by itself and `contract.yml` for its two jobs. If they differ, every test runs and nothing is recorded. `sample` never runs in that image, so always run it with `run --outside-dev-image`.
 - **main, tags and releases run every test,** also with `dejavu` installed. On GitHub, `e2e/run-suite` uses it only for a pull request, and otherwise runs the plain command. So also run a new suite of our own through `run-suite`. A test runs each workflow's commands with every result already recorded.
@@ -84,7 +85,7 @@ Commit first, then `npm run check` in `contract/` and `npm test` in `e2e/`, then
 **When Déjà vu itself is wrong,** a pull request can still merge:
 
 1. If the service is down or its answer makes no sense, do nothing: every test runs.
-2. If it remembers a failure that wasn't the code's fault, use "Re-run jobs". That runs the failed tests again, and the new result replaces the old one.
+2. If it remembers a failure that wasn't the code's fault, use "Re-run jobs". That runs the failed tests again, and the new result replaces the old one. In a workspace, in `e2e/`: `./prepare && ./run-suite e2e --rerun -- node --test --test-concurrency=2 --test-timeout=90000`.
 3. If that isn't enough, for example because the action breaks or a recorded pass is wrong, take away the login: remove `id-token: write` from `contract.yml` in the same pull request, and the line in `e2e/own-tests.test.js` that expects it. Then nothing can be asked and every test runs. Removing the action's steps isn't enough, because the dev image has `dejavu` too. It needs the `workflows-reviewed` label. Put the login back once the repair is released.
 
 ### The dev image

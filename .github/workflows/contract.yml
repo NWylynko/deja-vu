@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       # Installs a released `dejavu`, never the one built here, and fails at once if a test already failed
       # on this commit. After any other answer, or none, the job goes on.
-      - uses: NWylynko/deja-vu@5d6b917ccfd33ef75bc1789414b4690fd23238fd # main on 2026-12-25, installs dejavu 0.4.0
+      - uses: NWylynko/deja-vu@661dff310c0e337a3330951957576f12e528f521 # main on 2026-12-27, installs dejavu 0.5.0
         if: github.event_name == 'pull_request'
         with:
           suites: contract
@@ -75,7 +75,7 @@ jobs:
     defaults: *without-login
     steps:
       - *checkout
-      - uses: NWylynko/deja-vu@5d6b917ccfd33ef75bc1789414b4690fd23238fd # main on 2026-12-25, installs dejavu 0.4.0
+      - uses: NWylynko/deja-vu@661dff310c0e337a3330951957576f12e528f521 # main on 2026-12-27, installs dejavu 0.5.0
         if: github.event_name == 'pull_request'
         with:
           suites: e2e,service-image

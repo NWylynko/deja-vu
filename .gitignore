@@ -1,3 +1,6 @@
 node_modules/
 .blood/
 build/
+# Made by Claude Code. `dejavu` records nothing if only a rule on this machine ignores them.
+/.claude/settings.local.json
+/.claude/worktrees/
