@@ -59,7 +59,7 @@ export async function startWorld() {
       const all = { "go.mod": "module example.com/shop\n\ngo 1.27\n", ...(suites && { "dejavu.json": config }), ...files };
       for (const [name, text] of Object.entries(all)) {
         mkdirSync(dirname(join(path, name)), { recursive: true });
-        writeFileSync(join(path, name), text);
+        writeFileSync(join(path, name), text, { mode: String(text).startsWith("#!") ? 0o755 : 0o644 });
       }
       const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: path, encoding: "utf8" }).trim();
       git("init", "-q", "-b", "agent/cart");
@@ -67,13 +67,20 @@ export async function startWorld() {
       git("commit", "-qm", "test");
       return { path, git, tree: git("rev-parse", "HEAD^{tree}"), commit: git("rev-parse", "HEAD"), marks: `${path}.marks` };
     },
-    shop(cartAdd = "", { suites, imports } = {}) {
+    shop(cartAdd = "", { suites, imports, files } = {}) {
       return this.project({
         "cart/cart_test.go": goFile("cart", goTest("TestAdd", cartAdd) + goTest("TestAddTwo") + goTest("TestRemove"), imports),
         "till/till_test.go": goFile("till", goTest("TestAdd") + goTest("TestPay")),
+        ...files,
       }, suites);
     },
 
+    /** The folder of a `dejavu` that does something else. */
+    fakeTool(script) {
+      const path = mkdtempSync(join(folder, "fake-"));
+      writeFileSync(join(path, "dejavu"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      return path;
+    },
     /** Runs scripts/dejavu, or `program`. `tool` is the folder with `dejavu` in it, if any. */
     async run(at, { tool = realTool, env = {}, suite = "unit", options = [], command = goTestAll, detached = false, args = ["run", "--suite", suite, ...options, "--", ...command], program = join(root, "scripts/dejavu"), folder: inside = "", during } = {}) {
       rmSync(at.marks, { force: true });

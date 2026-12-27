@@ -4,6 +4,8 @@
 /// ID of the test command. The last thing this command does is to write `verdict`, one line:
 ///
 ///     dejavu-verdict-1 passed exit=0 ran=3 skipped=2
+///
+/// If nothing was recorded, the file `not-recorded` says why, in one line.
 namespace dejavu
 
 @derive(Copy)

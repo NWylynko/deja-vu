@@ -7,12 +7,40 @@ Déjà vu works well only when tests run in the same environment everywhere: the
 
 Déjà vu compares the code, the operating system (Linux, macOS or Windows), the processor type and the language version. It doesn't compare the image, the distribution or other installed tools. If those differ, a test that passed in one place is skipped in the other, although it might have failed there. And a test that fails in only one place stops the other too.
 
+## Before a push
+
+**Commit, run your usual test command, wait until it has ended, then push that commit.** What passed is recorded, and CI leaves it out. For that, three things have to be in place:
+
+- **`dejavu` 0.5.0 or newer.** Older versions can still record some wrong passes, so don't let every run record with them.
+- **A login.** `scripts/dejavu` uses `DEJAVU_TOKEN` if it is set. Otherwise it runs your project's own `scripts/dejavu-token`, an executable that prints the repository's token and nothing else:
+
+  ```sh
+  #!/bin/sh
+  exec my-secret-store read example-shop/dejavu-token
+  ```
+
+  It gets no input and 30 seconds. Whatever it prints is never shown, and only `dejavu` gets the token, not your tests. On GitHub it never runs. Commit how to get the token, never the token itself.
+- **A test command that first makes again what Git ignores:** installed packages, builds, generated code. Déjà vu compares only what is committed, so a pass with old packages would count for the new code. Delete them and install from the lockfile (`rm -rf node_modules && npm ci`), and build again, in the same command and before `scripts/dejavu run`. `go test` and `cargo nextest run` need nothing for their own code: `dejavu` makes sure that no old result or program is used.
+
+**If nothing can be recorded, every test still runs,** the exit status is that of your tests, and the last line says why:
+
+```
+scripts/dejavu: Nothing was recorded for suite `unit`: there is no DEJAVU_TOKEN, and the project has no scripts/dejavu-token.
+```
+
+**A recorded failure stops every later run on that code, also in CI.** The log names the test. If the code is to blame, fix it: the new commit runs everything that hasn't passed on it. If it isn't, run the same commit again on purpose, and the new result replaces the old one:
+
+- **In a workspace:** `scripts/dejavu run --suite unit --rerun -- go test ./...`, with your suite and its command, in the suite's folder. Make again what Git ignores first.
+- **In CI:** "Re-run jobs".
+
 ## In GitHub Actions
 
 You need `dejavu.json` and a copy of `scripts/dejavu` in your repository, and your repository on the service's list. Then copy two workflows from `examples/`, and replace `FULL_COMMIT_SHA` with a full commit of this repository:
 
 - **`tests.yml`** asks Déjà vu before it installs anything. If a test already failed on this code, the job fails at once. If everything has passed, it skips the rest. Otherwise it runs your test command, which leaves out what has passed.
 - **`deleted-branches.yml`** reports deleted branches, also those GitHub deletes after a merge, so that their results are removed a day later. The service accepts that only from a workflow that runs on `delete`.
+
+**A notice on each job** says how many tests were left out and how many ran, or why nothing was recorded. It never fails the job.
 
 **The action** installs the `dejavu` release it pins by version and checksum, for the steps after it. `suites` says which suites to ask about. Its output `answer` is `passed`, `run` or `failed`. **Skip a step only with `if: steps.dejavu.outputs.answer != 'passed'`**, so that anything unexpected runs the tests.
 

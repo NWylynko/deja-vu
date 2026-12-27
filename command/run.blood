@@ -93,6 +93,7 @@ priv fn prepare(options: RunOptions) -> Job needs { std.sys.Process, std.sys.Env
 priv fn run_in_doubt(reason: str, argv: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     say("$reason.")
     say("Every test runs, and nothing is recorded.")
+    write_report("not-recorded", "$reason\n")?
     run_plainly(argv)?
 }
 
@@ -112,6 +113,12 @@ priv fn was_stopped(exit: std.sys.Exit) -> bool needs { std.sys.Env, std.sys.Fs 
     std.sys.Fs.exists("$folder/interrupted")?
 }
 
+/// For the end of a run. `scripts/dejavu` repeats the reason in its last line.
+priv fn not_recorded(reason: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    say("nothing is recorded: $reason.")
+    write_report("not-recorded", "$reason\n")?
+}
+
 /// Saves what is certain. Failing to save never changes the result.
 priv fn save(job: Job, report: RunReport, last: std.sys.Exit, rerun: bool)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError }
@@ -122,8 +129,7 @@ priv fn save(job: Job, report: RunReport, last: std.sys.Exit, rerun: bool)
         Doubt { reason } => reason.clone(),
     }
     if changed.len() > 0 {
-        say("nothing is recorded, because the code changed while the tests ran: $changed.")
-        return
+        return not_recorded("the code changed while the tests ran: $changed")?
     }
     let branch = current_branch()
     let results = report.results.filter { result => result.name.len() <= 1000 }
@@ -135,13 +141,10 @@ priv fn save(job: Job, report: RunReport, last: std.sys.Exit, rerun: bool)
     } else if job.whole_suite && report.gaps.len() == 0 && results.len() == report.results.len() {
         completion = "complete"
     }
-    if results.len() == 0 && completion != "complete" { return }
+    if results.len() == 0 && completion != "complete" { return not_recorded("no test has a result that counts")? }
     let count = results.len()
     job.service.save(FinishedRun { at: job.at.clone(), branch, rerun, completion: completion.clone(), results }) catch {
-        NoAnswer { reason } => {
-            say("could not save the results: $reason")
-            return
-        },
+        NoAnswer { reason } => return not_recorded("could not save the results: $reason")?,
     }
     say("saved $count results for suite `${job.at.suite}`")
     if completion == "incomplete" && job.whole_suite && report.gaps.len() > 0 {
