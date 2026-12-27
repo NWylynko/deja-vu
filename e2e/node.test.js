@@ -1,9 +1,10 @@
 // `dejavu run` around `node --test`: what counts as a pass, and what Node may leave out.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { outcomes, startWorld, until } from "./project.js";
+import { leftFolders, outcomes, startWorld, until, waysToStop } from "./project.js";
 
 let world;
 before(async () => { world = await startWorld(); });
@@ -388,14 +389,57 @@ test("Node: fewer files share results but never complete the suite; other flags 
   assert.equal(world.saved.length, before);
 });
 
-test("Node: an interrupted run saves the files that ended", async () => {
-  const at = project({ "a.test.mjs": `test("adds", () => mark("adds"));\n`, "b.test.mjs": `test("early", () => {});\ntest("waits", async () => { mark("waits"); await new Promise((resolve) => setTimeout(resolve, 3_600_000)); });\n` });
+// The script stops the program that `dejavu` names as the test command. It must never name its own helpers.
+for (const [helper, slow] of Object.entries({
+  rm: `sleep 0.5; exec "$real" "$@"`,
+  mktemp: `"$real" "$@"; echo made >> "$MADE"; sleep 0.5`,
+})) test(`Node: no temporary folder stays behind if a run is stopped while ${helper} is at work`, async () => {
+  const at = project({ "a.test.mjs": `test("waits", async () => { mark("waits"); await new Promise((resolve) => setTimeout(resolve, 3_600_000)); });\n` });
+  const tool = mkdtempSync(join(world.folder, "slow-"));
+  symlinkSync(join(world.realTool, "dejavu"), join(tool, "dejavu"));
+  const real = execFileSync("sh", ["-c", `command -v ${helper}`], { encoding: "utf8" }).trim();
+  writeFileSync(join(tool, helper), `#!/bin/sh\nreal=${real}\n${slow}\n`, { mode: 0o755 });
+  const TMPDIR = mkdtempSync(join(world.folder, "tmp-")), MADE = `${at.path}.made`;
   const { env } = await world.login();
-  const { status, output } = await run(at, { env, during: async (script) => {
-    await until(() => existsSync(at.marks) && world.seen(at).length === 2);
-    await new Promise((resolve) => setTimeout(resolve, 500)); // Node's own reporting takes a moment.
+  const { status, output } = await run(at, { tool, env: { ...env, TMPDIR, MADE }, during: async (script) => {
+    // The script makes the first folder, and `dejavu` the second one.
+    await until(() => helper === "rm" ? existsSync(at.marks) : existsSync(MADE) && readFileSync(MADE, "utf8") === "made\nmade\n");
     script.kill("SIGTERM");
   } });
   assert.equal(status, 130, output);
+  assert.deepEqual(leftFolders(TMPDIR), {});
+});
+
+// Files would otherwise be written to the top of the disk, which only a missing permission prevents.
+test("Node: if mktemp says that all is well but names no folder, every test runs and the last line says so", async () => {
+  const at = project({ "a.test.mjs": `test("adds", () => mark("adds"));\n` });
+  const real = execFileSync("sh", ["-c", "command -v mktemp"], { encoding: "utf8" }).trim();
+  const { env } = await world.login();
+  const before = world.saved.length;
+  for (const [whose, mktemp, reason] of [
+    ["the script's", `exit 0`, /there is no temporary folder/],
+    ["dejavu's", `if [ -e "$MADE" ]; then exit 0; fi; : > "$MADE"; exec ${real} "$@"`, /`mktemp` made no folder/],
+    ["dejavu's, by a relative name", `if [ -e "$MADE" ]; then echo somewhere; exit 0; fi; : > "$MADE"; exec ${real} "$@"`, /`mktemp` made no folder/],
+  ]) {
+    const tool = mkdtempSync(join(world.folder, "bad-"));
+    symlinkSync(join(world.realTool, "dejavu"), join(tool, "dejavu"));
+    writeFileSync(join(tool, "mktemp"), `#!/bin/sh\n${mktemp}\n`, { mode: 0o755 });
+    const { status, ran, output } = await run(at, { tool, env: { ...env, MADE: join(tool, "made") } });
+    assert.deepEqual([status, ran, world.saved.length], [0, ["adds"], before], `${whose}: ${output}`);
+    assert.match(output.trimEnd().split("\n").at(-1), /Nothing was recorded/, whose);
+    assert.match(output.trimEnd().split("\n").at(-1), reason, whose);
+  }
+});
+
+for (const [how, stop] of Object.entries(waysToStop)) test(`Node: a run interrupted by ${how} saves the files that ended, and leaves no program behind`, async () => {
+  const at = project({ "a.test.mjs": `test("adds", () => mark("adds"));\n`, "b.test.mjs": `test("early", () => {});\ntest("waits", async () => { mark("waits"); await new Promise((resolve) => setTimeout(resolve, 3_600_000)); });\n` });
+  const { env } = await world.login();
+  const { status, output } = await run(at, { env, detached: true, during: async (script) => {
+    await until(() => existsSync(at.marks) && world.seen(at).length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 500)); // Node's own reporting takes a moment.
+    stop(script);
+  } });
+  assert.equal(status, 130, output);
+  await world.nothingLeft(at);
   assert.deepEqual([titles(world.saved.at(-1)), world.saved.at(-1).completion], [{ "a.test.mjs adds": "passed" }, "interrupted"]);
 });

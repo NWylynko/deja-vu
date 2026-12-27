@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { everything, startWorld, until } from "./project.js";
+import { everything, startWorld, unit, until } from "./project.js";
 import { root } from "./service.js";
 
 let world;
@@ -109,6 +109,44 @@ test("safety net: no broken dejavu can make `check` say that everything passed",
     const { status, stdout, output } = await world.check(at, { tool: script === null ? null : fakeTool(script), env: { DEJAVU_HANG_LIMIT: "2", DEJAVU_TOKEN: "x" }, detached: true });
     assert.deepEqual([status, stdout], [0, "run\n"], `${what}: ${output}`);
   }));
+});
+
+// A shell without job control starts a program in the background with SIGINT and SIGQUIT ignored, and all
+// that it starts inherits that. A test that stops its own program with SIGINT would then hang.
+const ways = { "without dejavu": { tool: null }, "through dejavu": {}, "through dejavu, when nothing can be recorded": { dirty: true } };
+for (const [how, { dirty, ...more }] of Object.entries(ways)) {
+  test(`signals: a test command ignores none and SIGINT stops it, ${how}`, async () => {
+    const command = ["sh", "-c", "grep SigIgn /proc/self/status; kill -INT $$; echo it goes on"];
+    const at = world.project({}, { unit: { ...unit, command } });
+    if (dirty) writeFileSync(join(at.path, "new-file"), "");
+    const { env } = await world.login();
+    const { status, stdout, output } = await world.run(at, { env, command, ...more });
+    assert.equal(status, 130, output);
+    const ignored = BigInt(`0x${stdout.match(/^SigIgn:\t([0-9a-f]+)\n$/)[1]}`);
+    // The system's C library keeps 32 and 33 for itself, so no test can use them. Blood ignores them.
+    assert.equal(ignored & ~(3n << 31n), 0n, output);
+
+    const stops = world.shop(`program := exec.Command("sleep", "60"); program.Start(); program.Process.Signal(os.Interrupt); if program.Wait() == nil { t.Fatal("it went on") }; if program.ProcessState.String() != "signal: interrupt" { t.Fatal(program.ProcessState) }`, { imports: ["os/exec"] });
+    if (dirty) writeFileSync(join(stops.path, "new-file"), "");
+    const run = await world.run(stops, { env, ...more });
+    assert.deepEqual([run.status, run.ran], [0, everything], run.output);
+  });
+}
+
+test("signals: Ctrl-C never records a failure of a test that fails when it is interrupted, also if the script reacts late", async () => {
+  const sleep = execFileSync("sh", ["-c", "command -v sleep"], { encoding: "utf8" }).trim();
+  const command = ["sh", "-c", `trap 'echo interrupted; exit 1' INT; echo cart.started >> "$MARKS"; while :; do ${sleep} 0.1; done`];
+  const at = world.project({}, { unit: { ...unit, command } });
+  // The script acts on Ctrl-C only once its own `sleep` has ended. On a busy machine that can take a while.
+  const tool = world.fakeTool(`exec "${join(world.realTool, "dejavu")}" "$@"`);
+  writeFileSync(join(tool, "sleep"), `#!/bin/sh\ntrap '' INT\nexec ${sleep} 1\n`, { mode: 0o755 });
+  const before = world.saved.length;
+  const { status, output } = await world.run(at, { ...(await world.login()), command, tool, detached: true, during: async (script) => {
+    await until(() => existsSync(at.marks));
+    process.kill(-script.pid, "SIGINT");
+  } });
+  assert.deepEqual([status, world.saved.length], [130, before], output);
+  await world.nothingLeft(at);
 });
 
 // The image: a `dejavu` that claims a pass decides only where the code's own image runs.

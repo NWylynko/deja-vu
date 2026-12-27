@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { outcomes, startWorld, until } from "./project.js";
+import { outcomes, startWorld, until, waysToStop } from "./project.js";
 import { root } from "./service.js";
 
 let world;
@@ -279,13 +279,14 @@ test("Rust: other flags, build settings from outside or no nextest mean a plain 
   assert.deepEqual([linted.status, linted.ran], [0, []], "warnings as errors don't change a test");
 });
 
-test("Rust: an interrupted run records no failure", async () => {
+for (const [how, stop] of Object.entries(waysToStop)) test(`Rust: a run interrupted by ${how} records no failure, and leaves no program behind`, async () => {
   const at = project({ "src/main.rs": `fn main() {}\n${rustTest("adds")}${rustTest("waits", "std::thread::sleep(std::time::Duration::from_secs(3600));")}` });
   const before = world.saved.length;
-  const { status, output } = await run(at, { ...(await world.login()), during: async (script) => {
+  const { status, output } = await run(at, { ...(await world.login()), detached: true, during: async (script) => {
     await until(() => existsSync(at.marks) && world.seen(at).includes("waits"));
-    script.kill("SIGTERM");
+    stop(script);
   } });
   assert.equal(status, 130, output);
+  await world.nothingLeft(at);
   for (const saved of world.saved.slice(before)) assert.deepEqual([saved.completion, Object.values(outcomes(saved)).includes("failed")], ["interrupted", false]);
 });

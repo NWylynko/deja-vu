@@ -23,8 +23,9 @@ priv fn capture(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.s
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
     })?
-    // Git is quick, and still needed to save the passes of a run that is being stopped.
-    if argv[0] != "git" {
+    // `scripts/dejavu` stops what we name here. Git is quick, and still needed to save the passes of a run
+    // that is being stopped. Without the end of `mktemp`, its folder would stay behind.
+    if argv[0] != "git" && argv[0] != "mktemp" {
         match (try report_child(child)) {
             .Ok(()) => {},
             .Err(e) => {
@@ -39,15 +40,20 @@ priv fn capture(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.s
 }
 
 /// A new folder outside the code, for what a framework needs while it runs. Tests can see it.
-pub fn new_folder() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } { output_of(["mktemp", "-d"])?.trim() }
+pub fn new_folder() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Doubt } {
+    let folder = output_of(["mktemp", "-d"])?.trim()
+    // We write to it and delete it later, so it has to be a whole path.
+    if !folder.starts_with("/") { fail Doubt { reason: "`mktemp` made no folder" } }
+    folder
+}
 
 pub fn write_in_folder(folder: str, file: str, text: str) needs { std.sys.Fs } fails { Doubt } {
     std.sys.write_text("$folder/$file", text) catch { std.sys.IoError { .. } => fail Doubt { reason: "could not write to $folder" } }
 }
 
-pub fn remove_folder(folder: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn remove_folder(folder: str) needs { std.sys.Fs } {
     // It is a temporary folder, so one that stays behind does no harm.
-    let _ = output_of(["rm", "-rf", folder.clone()]) catch { Doubt { .. } => "" }
+    std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => {} }
 }
 
 /// Tells `scripts/dejavu` that we are waiting for this process, not hanging.
@@ -68,11 +74,17 @@ pub fn environment_for_tests() -> Vec<str> needs { std.sys.Env } {
 pub fn run_tests(argv: Vec<str>, framework: Framework, mut report: RunReport, read: bool) -> std.sys.Exit
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
 {
-    let cmd = std.sys.argv_command(argv)
+    // `scripts/dejavu` starts us in the background, where a shell ignores SIGINT and SIGQUIT, and tests would
+    // inherit that. We keep ignoring them, to save what passed. A test must see what the plain command shows it.
+    let in_env: Vec<str> = ["env", "--default-signal=INT,QUIT", "--"]
+    std.Vec.append_cloned(mut in_env, argv)
+    let cmd = std.sys.argv_command(in_env)
     cmd.env = .Some(environment_for_tests())
     let stdout: std.sys.Stream = if read { .Capture } else { .Inherit }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-        stdin: .Null, stdout, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+        // In a group of its own, Ctrl-C doesn't reach the tests before the script has said that they are being
+        // stopped. Otherwise a test that fails because of it could be recorded as a failure.
+        stdin: .Null, stdout, stderr: .Inherit, own_group: true, reset_sigpipe: true,
     })?
     match (try follow(mut child, framework, mut report, read)) {
         .Ok(()) => {},

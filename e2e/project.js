@@ -1,7 +1,7 @@
 // Runs `dejavu` the way a project will: through scripts/dejavu, in a Git repository with Go tests.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -22,6 +22,15 @@ export const goFile = (name, tests, imports = []) => `package ${name}
 import (${["os", "testing", ...imports].map((path) => `"${path}"`).join("; ")})
 func mark(name string) { f, _ := os.OpenFile(os.Getenv("MARKS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); f.WriteString("${name}." + name + "\\n"); f.Close() }
 ${tests}`;
+
+/** How a run is stopped. Ctrl-C reaches every program in the script's group, so it needs `detached`, which gives it one. */
+export const waysToStop = {
+  "a signal to the script": (script) => script.kill("SIGTERM"),
+  "Ctrl-C": (script) => process.kill(-script.pid, "SIGINT"),
+};
+
+/** The folders that `mktemp` made here and nobody removed, with what is in them, so that a failure shows whose they are. */
+export const leftFolders = (folder) => Object.fromEntries(readdirSync(folder).filter((name) => name.startsWith("tmp.")).map((name) => [name, readdirSync(join(folder, name)).sort()]));
 
 export async function startWorld() {
   const folder = mkdtempSync(join(tmpdir(), "dejavu-command-"));
@@ -92,6 +101,13 @@ export async function startWorld() {
       await during?.(child);
       const [status, signal] = child.exitCode === null ? await once(child, "close") : [child.exitCode];
       return { status, signal, output, stdout, ran: existsSync(at.marks) ? readFileSync(at.marks, "utf8").trim().split("\n").sort() : [] };
+    },
+    /** Waits until no program of the last run is left. Each of them has inherited MARKS. */
+    async nothingLeft(at) {
+      const left = () => readdirSync("/proc").filter((name) => /^\d+$/.test(name)).filter((pid) => {
+        try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`MARKS=${at.marks}`); } catch { return false; }
+      });
+      await until(() => left().length === 0);
     },
     /** The marks so far, while a run goes on. */
     seen: (at) => readFileSync(at.marks, "utf8").trim().split("\n"),

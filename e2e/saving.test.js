@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { allPassed, everything, goFile, goTest, goVersion, outcomes, startWorld, unit, until } from "./project.js";
+import { allPassed, everything, goFile, goTest, goVersion, outcomes, startWorld, unit, until, waysToStop } from "./project.js";
 
 let world;
 before(async () => { world = await startWorld(); });
@@ -305,6 +305,7 @@ test("Ctrl-C, which reaches every program at once, never records a failure or a 
     process.kill(-script.pid, "SIGINT");
   } });
   assert.equal(status, 130, output);
+  await world.nothingLeft(at);
   assert.deepEqual(world.saved.slice(before), [], "nor a pass from the process that was stopped");
 });
 
@@ -344,19 +345,20 @@ test("nothing is recorded when a committed link points outside the repository, o
   }
 });
 
-test("an interrupted run saves only the passes of packages that ended", async () => {
+for (const [how, stop] of Object.entries(waysToStop)) test(`Go: a run interrupted by ${how} saves only the passes of packages that ended, and leaves no program behind`, async () => {
   const at = world.project({
     "cart/cart_test.go": goFile("cart", goTest("TestA") + goTest("TestB", "t.Error()") + goTest("TestC", "time.Sleep(time.Hour)") + goTest("TestD"), ["time"]),
     "till/till_test.go": goFile("till", goTest("TestPay")),
   });
   const { env } = await world.login();
-  const { status, output } = await world.run(at, { env, during: async (script) => {
+  const { status, output } = await world.run(at, { env, detached: true, during: async (script) => {
     let shown = "";
     script.stdout.on("data", (text) => { shown += text; });
     await until(() => shown.includes("ok  \texample.com/shop/till") && world.seen(at).includes("cart.TestC"));
-    script.kill("SIGTERM");
+    stop(script);
   } });
   assert.equal(status, 130, output);
+  await world.nothingLeft(at);
   const run = world.saved.at(-1);
   assert.deepEqual([run.tree, run.completion, outcomes(run)], [at.tree, "interrupted", { "till TestPay": "passed" }], output);
   assert.equal((await world.check(at, { env })).stdout, "run\n");

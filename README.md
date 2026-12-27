@@ -28,6 +28,8 @@ Déjà vu compares the code, the operating system (Linux, macOS or Windows), the
 scripts/dejavu: Nothing was recorded for suite `unit`: there is no DEJAVU_TOKEN, and the project has no scripts/dejavu-token.
 ```
 
+**A run that must leave nothing out, such as for a release, uses `--no-skip`:** `scripts/dejavu run --suite unit --no-skip -- go test ./...`. Or it starts your test command without `scripts/dejavu`. Never count on a missing token: the token comes by itself, also if `DEJAVU_TOKEN` is empty.
+
 **A recorded failure stops every later run on that code, also in CI.** The log names the test. If the code is to blame, fix it: the new commit runs everything that hasn't passed on it. If it isn't, run the same commit again on purpose, and the new result replaces the old one:
 
 - **In a workspace:** `scripts/dejavu run --suite unit --rerun -- go test ./...`, with your suite and its command, in the suite's folder. Make again what Git ignores first.
