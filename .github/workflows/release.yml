@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The same image as in contract.yml, which explains this.
     container:
-      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-661dff310c0e@sha256:5c5915ce76ec9da4d5d1020e4451cc6260aecedc54a5ac4c80b28393dd393e4a
+      image: ghcr.io/nwylynko/deja-vu-dev-image:sha-144fb3827934@sha256:37c23d23300dd3dcb6875eb3190c7d6d1ee8daf9f0870d907a78d8505123e5a7
       options: --init
     timeout-minutes: 20
     defaults:
