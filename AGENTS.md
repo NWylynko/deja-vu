@@ -140,6 +140,14 @@ Two workflows use the real service, https://dejavu.wylynko.dev, through the acti
 - **`real-service.yml`** runs the suite `sample`: the job `sample` with the real service, and `sample-without-answer` with an address where nothing answers. It pins the action by commit, so a change to the action reaches it only when someone updates that commit.
 - **`deleted-branches.yml`** reports deleted branches. GitHub runs it from `main` only.
 
+## Comments
+
+Comments are rare. Write one only for what the code can't show: a value or protocol repeated in another file, language or repository, a limit or quirk of something outside, or a trap that the next change would fall into. Don't say what the code does, and don't tell its history or name its ticket: that goes in the commit message or a doc.
+
+Keep comments that a tool or test reads, such as the version behind a pinned action and the commit at the top of a copied `scripts/dejavu`.
+
+In code you're already changing, delete comments that break this rule and correct those that are out of date. Don't clean up the rest of the repository.
+
 ## Writing Blood
 
 Read the pinned release's guide first: `scripts/blood guide`, and `share/skill/` in the folder it is installed in (`/opt/deja-vu/blood-0.0.20` in the dev image, otherwise `~/.local/share/deja-vu/blood-0.0.20`).
